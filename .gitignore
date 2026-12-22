@@ -1,5 +1,6 @@
 .env
 .venv/
+dist/
 __pycache__/
 .pytest_cache/
 demo-sandbox/
