@@ -1,0 +1,28 @@
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[project]
+name = "guarded-agent"
+version = "0.1.0"
+description = "TripWire + Async Human Approval Gate: agent tool calls that are loop-bounded and human-approved before they run."
+readme = "README.md"
+requires-python = ">=3.11"
+dependencies = [
+    "tripwire",
+    "async-human-approval-gate",
+]
+
+[dependency-groups]
+dev = ["pytest>=8"]
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/guarded_agent"]
+
+[tool.uv.sources]
+tripwire = { path = "../TripWire", editable = true }
+async-human-approval-gate = { path = "../Async Human Approval Gate", editable = true }
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["src", "../TripWire/src", "../Async Human Approval Gate/src"]

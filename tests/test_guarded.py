@@ -1,0 +1,218 @@
+"""Composite tests: deterministic gate (manual clock) inside TripWire."""
+
+from __future__ import annotations
+
+import asyncio
+from datetime import timedelta
+
+import pytest
+
+from approval_gate import (
+    ApprovalGate,
+    FakeAsyncSleeper,
+    FakeSyncSleeper,
+    ManualClock,
+    MemoryStore,
+    SeqIds,
+    Status,
+)
+from guarded_agent import ApprovalDenied, GuardedAgent
+from tripwire import Limits, Reason
+
+
+def make_agent(on_propose=None, *, ttl=timedelta(seconds=30), limits=None):
+    clock = ManualClock(1_000_000)
+    gate = ApprovalGate(
+        store=MemoryStore(clock=clock),
+        clock=clock,
+        ids=SeqIds(),
+        sync_sleeper=FakeSyncSleeper(clock),
+        async_sleeper=FakeAsyncSleeper(clock),
+        poll_interval=0.5,
+    )
+    agent = GuardedAgent(
+        gate=gate,
+        limits=limits or Limits(timeout_seconds=60.0),
+        approval_ttl=ttl,
+        poll_interval=0.5,
+        on_propose=on_propose,
+    )
+    return agent, gate
+
+
+def approve(proposal, gate):
+    gate.approve(
+        proposal.request.id,
+        responder="human@test",
+        expected_digest=proposal.request.action_digest,
+        idempotency_key=f"approve-{proposal.request.id}",
+    )
+
+
+def reject(proposal, gate):
+    gate.reject(
+        proposal.request.id,
+        responder="human@test",
+        expected_digest=proposal.request.action_digest,
+        idempotency_key=f"reject-{proposal.request.id}",
+    )
+
+
+def test_approved_action_runs_with_verified_payload_not_caller_dict():
+    seen = []
+
+    def on_propose(proposal):
+        approve(proposal, gate)
+        action["path"] = "MUTATED-AFTER-PROPOSAL"  # caller dict mutated late
+
+    agent, gate = make_agent(on_propose)
+    action = {"tool": "write_file", "path": "report.txt", "content": "hello"}
+
+    async def tool(payload):
+        seen.append(payload)
+
+    async def workflow(execution):
+        execution.begin_iteration()
+        await execution.gated("write_file", action, tool)
+
+    result = asyncio.run(agent.run(workflow))
+
+    assert result.ok
+    assert seen == [{"tool": "write_file", "path": "report.txt", "content": "hello"}]
+    assert [o.status for o in result.approvals] == [Status.APPROVED]
+
+
+def test_rejected_action_never_runs_tool():
+    seen = []
+    agent, gate = make_agent(lambda p: reject(p, gate))
+
+    async def tool(payload):
+        seen.append(payload)
+
+    async def workflow(execution):
+        execution.begin_iteration()
+        await execution.gated("delete_file", {"tool": "delete_file", "path": "x"}, tool)
+
+    result = asyncio.run(agent.run(workflow))
+
+    assert seen == []
+    assert not result.ok
+    assert result.execution.error.startswith("ApprovalDenied")
+    assert [o.status for o in result.approvals] == [Status.REJECTED]
+
+
+def test_unanswered_action_expires_and_never_runs_tool():
+    # No on_propose: nobody decides. FakeAsyncSleeper advances the manual
+    # clock past the TTL, so the gate sweeps the request to EXPIRED.
+    seen = []
+    agent, gate = make_agent(ttl=timedelta(seconds=5))
+
+    async def tool(payload):
+        seen.append(payload)
+
+    async def workflow(execution):
+        execution.begin_iteration()
+        await execution.gated("write_file", {"tool": "write_file"}, tool)
+
+    result = asyncio.run(agent.run(workflow))
+
+    assert seen == []
+    assert [o.status for o in result.approvals] == [Status.EXPIRED]
+    assert result.execution.error.startswith("ApprovalDenied")
+
+
+def test_identical_repeat_proposals_trip_loop_detection():
+    seen = []
+    agent, gate = make_agent(lambda p: approve(p, gate))
+
+    async def tool(payload):
+        seen.append(payload)
+
+    action = {"tool": "write_file", "path": "same.txt"}
+
+    async def workflow(execution):
+        for _ in range(5):
+            execution.begin_iteration()
+            await execution.gated("write_file", action, tool)
+
+    result = asyncio.run(agent.run(workflow))
+
+    # Repeat threshold 3: two identical calls run, the third trips
+    # TripWire before the gate is consulted a third time.
+    assert len(seen) == 2
+    assert result.execution.status.value == "tripped"
+    assert result.execution.reason is Reason.LOOP_DETECTED
+    assert len(result.approvals) == 2
+
+
+def test_approval_ttl_must_fit_inside_tripwire_timeout():
+    agent, _ = make_agent(ttl=timedelta(minutes=5), limits=Limits(timeout_seconds=10.0))
+
+    async def workflow(execution):
+        pass
+
+    with pytest.raises(ValueError, match="approval_ttl"):
+        asyncio.run(agent.run(workflow))
+
+
+def test_cancelling_run_closes_pending_approval_request():
+    # Real clock/sleepers: cancel the whole run while wait_async polls;
+    # the pending request must end CANCELLED, not left dangling pending.
+    from approval_gate import RealAsyncSleeper, RealSyncSleeper, SystemClock, UuidIds
+
+    clock = SystemClock()
+    gate = ApprovalGate(
+        store=MemoryStore(clock=clock),
+        clock=clock,
+        ids=UuidIds(),
+        sync_sleeper=RealSyncSleeper(),
+        async_sleeper=RealAsyncSleeper(),
+        poll_interval=0.05,
+    )
+    proposed = []
+    agent = GuardedAgent(
+        gate=gate,
+        approval_ttl=timedelta(seconds=30),
+        poll_interval=0.05,
+        on_propose=proposed.append,
+    )
+
+    async def tool(payload):  # pragma: no cover - must never run
+        raise AssertionError("tool ran without approval")
+
+    async def workflow(execution):
+        execution.begin_iteration()
+        await execution.gated("write_file", {"tool": "write_file"}, tool)
+
+    async def main():
+        task = asyncio.create_task(agent.run(workflow))
+        await asyncio.sleep(0.3)
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+
+    asyncio.run(main())
+
+    assert len(proposed) == 1
+    outcome = gate.outcome(proposed[0].request.id)
+    assert outcome is not None and outcome.status is Status.CANCELLED
+
+
+def test_approval_denied_carries_the_outcome():
+    agent, gate = make_agent(lambda p: reject(p, gate))
+    caught = []
+
+    async def tool(payload):  # pragma: no cover
+        raise AssertionError("tool ran without approval")
+
+    async def workflow(execution):
+        execution.begin_iteration()
+        try:
+            await execution.gated("delete_file", {"tool": "delete_file"}, tool)
+        except ApprovalDenied as exc:
+            caught.append(exc.outcome)
+            raise
+
+    result = asyncio.run(agent.run(workflow))
+    assert caught and caught[0].status is Status.REJECTED
+    assert result.approvals == tuple(caught)
