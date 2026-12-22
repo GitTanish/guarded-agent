@@ -8,7 +8,7 @@ in it). We regex-extract the `pypi-...` value, publish, and delete the
 token file in all cases. The token value is never printed.
 
 Usage:
-    uv run python scripts/publish_pypi.py [--dry-run]
+    uv run python scripts/publish_pypi.py [--dry-run] [--only TripWire,guarded-agent]
 """
 
 from __future__ import annotations
@@ -44,6 +44,9 @@ def load_token(path: Path) -> str:
 
 def main(argv: list[str]) -> int:
     dry_run = "--dry-run" in argv
+    only = next((a.split("=", 1)[1] for a in argv if a.startswith("--only=")), "")
+    projects = [p for p in PROJECTS
+                if not only or p.name in {n.strip() for n in only.split(",")}]
     args = [a for a in argv if not a.startswith("--")]
     token_file = Path(args[0]) if args else DEFAULT_TOKEN_FILE
     if not token_file.exists():
@@ -57,7 +60,7 @@ def main(argv: list[str]) -> int:
     env = {**os.environ, "UV_PUBLISH_TOKEN": token}
     failed: list[str] = []
     try:
-        for project in PROJECTS:
+        for project in projects:
             print(f"===== publish {project.name} =====")
             result = subprocess.run(["uv", "publish"], cwd=project, env=env)
             if result.returncode != 0:
