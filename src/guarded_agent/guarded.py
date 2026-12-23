@@ -12,11 +12,14 @@ modified.
 from __future__ import annotations
 
 import asyncio
+import json
 from collections.abc import Awaitable, Callable, Mapping
 from contextlib import suppress
 from dataclasses import dataclass, field
 from datetime import timedelta
 from typing import Any, Literal, TypeVar
+
+from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
 
 from approval_gate import (
     ApprovalGate,
@@ -29,6 +32,9 @@ from approval_gate import (
 )
 from inter_agent_sanitization_proxy import InspectionResult, Message, Verdict
 from tripwire import ExecutionResult, Limits, Tripwire
+
+from .identity import signature_from_reason, verify_decision
+from .outbox import Outbox, _execution_key
 
 T = TypeVar("T")
 Tool = Callable[[dict[str, Any]], Awaitable[T]]
@@ -67,6 +73,10 @@ class ScreeningBlocked(Exception):
         )
 
 
+class UnverifiedApproval(Exception):
+    """Raised when an approved outcome fails signature/identity checks."""
+
+
 @dataclass(frozen=True)
 class GuardedResult:
     execution: ExecutionResult
@@ -92,6 +102,15 @@ class GuardedAgent:
     # reaches the gate. "annotate": screening runs, the verdict is appended
     # to the proposal summary for the human, who still decides.
     screen_policy: ScreenPolicy = "block"
+    # Signed approval identity: when set, an approval executes only if its
+    # durable decision carries a valid signature from this public key
+    # (see identity.approve_signed) -- an agent approving itself without
+    # the private key cannot authorize execution.
+    approver_public_key: Ed25519PublicKey | None = None
+    expected_responder: str | None = None
+    # Durable execution outbox: intent recorded before the tool runs,
+    # result after; retries replay instead of re-executing (see outbox.py).
+    outbox: Outbox | None = None
     _tripwire: Tripwire = field(init=False, repr=False)
 
     def __post_init__(self) -> None:
@@ -169,6 +188,56 @@ class GuardedExecution:
             raise ScreeningBlocked(inspection)
         return f" [screening: {inspection.verdict.value} {detail}]"
 
+    def _verify_approval(self, outcome: Outcome) -> None:
+        agent = self._agent
+        if agent.approver_public_key is None:
+            return
+        if agent.expected_responder is not None and (
+            outcome.actor != agent.expected_responder
+        ):
+            raise UnverifiedApproval(
+                f"responder {outcome.actor!r} != expected "
+                f"{agent.expected_responder!r} for request {outcome.request_id}"
+            )
+        signature = signature_from_reason(outcome.reason)
+        if signature is None or not verify_decision(
+            agent.approver_public_key,
+            signature,
+            request_id=outcome.request_id,
+            action_digest=outcome.action_digest,
+            responder=outcome.actor or "",
+        ):
+            raise UnverifiedApproval(
+                f"missing/invalid approval signature for request {outcome.request_id}"
+            )
+
+    async def _execute(self, tool_name, tool, verified, execution_key):
+        # The tool gets the verified stored payload, never the
+        # caller-owned dict that was proposed.
+        payload = thaw_json(verified.action)
+        agent = self._agent
+        if agent.outbox is None:
+            return await tool(payload)
+        key = execution_key or verified.action_digest
+        existing = agent.outbox.get(key)
+        if existing is not None and existing["status"] == "executed":
+            return (
+                json.loads(existing["result_json"])
+                if existing["result_json"] is not None
+                else None
+            )
+        agent.outbox.begin(key, tool_name, verified.action_digest)
+        token = _execution_key.set(key)
+        try:
+            result = await tool(payload)
+        except Exception as exc:
+            agent.outbox.mark_failed(key, f"{type(exc).__name__}: {exc}")
+            raise
+        finally:
+            _execution_key.reset(token)
+        agent.outbox.mark_executed(key, result)
+        return result
+
     async def gated(
         self,
         tool_name: str,
@@ -177,6 +246,7 @@ class GuardedExecution:
         *,
         summary: str | None = None,
         dedupe_key: str | None = None,
+        execution_key: str | None = None,
     ) -> T:
         agent = self._agent
 
@@ -211,10 +281,9 @@ class GuardedExecution:
             self._approvals.append(outcome)
             if outcome.status is not Status.APPROVED:
                 raise ApprovalDenied(outcome)
+            self._verify_approval(outcome)
             verified = agent.gate.verified_action(outcome)
-            # The tool gets the verified stored payload, never the
-            # caller-owned dict that was proposed.
-            return await tool(thaw_json(verified.action))
+            return await self._execute(tool_name, tool, verified, execution_key)
 
         # TripWire fingerprints (tool_name, action): an identical repeat
         # proposal trips loop detection before the gate is consulted again.

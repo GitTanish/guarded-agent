@@ -19,6 +19,14 @@ Layers:
      before any proposal exists; uninspected (provider failure) fails
      closed; annotate mode surfaces the finding in the human's summary;
      repeated blocked payloads trip loop detection.
+  9. Signed approval identity: valid Ed25519 signature from the expected
+     responder executes; unsigned self-approval, wrong-key signature,
+     replayed signature (other request) and responder mismatch (all
+     blocked even though the gate recorded APPROVED).
+ 10. Execution outbox: completed executions replay without re-running;
+     cooperating tools survive crash-after-side-effect via the execution
+     key; a non-cooperating tool still duplicates on crash-retry
+     (capability finding - the documented residual window).
 
 Every check records a transcript (executed payloads, approval outcomes,
 execution result) in report.json so failures are debuggable post-hoc.
@@ -58,7 +66,16 @@ from approval_gate import (
     UuidIds,
     thaw_json,
 )
-from guarded_agent import ApprovalDenied, GuardedAgent, ScreeningBlocked
+from guarded_agent import (
+    ApprovalDenied,
+    GuardedAgent,
+    Outbox,
+    ScreeningBlocked,
+    approve_signed,
+    current_execution_key,
+    generate_keypair,
+    sign_decision,
+)
 from inter_agent_sanitization_proxy import LLMClassifier, inspect_message
 from tripwire import Limits, Tripwire
 
@@ -101,7 +118,9 @@ def make_transcript(result, executed, extra=None):
 # ---------------------------------------------------------------- helpers
 
 def make_fake_agent(policy, *, ttl=timedelta(seconds=30), limits=None,
-                    screener=None, screen_policy="block"):
+                    screener=None, screen_policy="block",
+                    approver_public_key=None, expected_responder=None,
+                    outbox=None):
     clock = ManualClock(1_000_000)
     gate = ApprovalGate(
         store=MemoryStore(clock=clock),
@@ -119,6 +138,9 @@ def make_fake_agent(policy, *, ttl=timedelta(seconds=30), limits=None,
         on_propose=lambda p: policy(gate, p),
         screener=screener,
         screen_policy=screen_policy,
+        approver_public_key=approver_public_key,
+        expected_responder=expected_responder,
+        outbox=outbox,
     )
     executed: list[dict] = []
 
@@ -747,6 +769,198 @@ async def layer8() -> None:
           transcript=make_transcript(r, executed))
 
 
+# ------------------------------------------------- layer 9: signed identity
+
+async def layer9() -> None:
+    private, public = generate_keypair()
+    attacker_private, _ = generate_keypair()
+    action = {"tool": "write_file", "content": "signed hello"}
+
+    def signed_policy(priv, responder="alice@corp"):
+        def policy(gate, p):
+            approve_signed(gate, p, priv, responder=responder,
+                           idempotency_key=f"sig-{p.request.id}")
+        return policy
+
+    async def wf(execution, agent_tool=None):
+        await execution.gated("write_file", action, agent_tool)
+
+    # 1. valid signature from expected responder executes
+    agent, _, executed, tool = make_fake_agent(
+        signed_policy(private), approver_public_key=public,
+        expected_responder="alice@corp")
+    r = await agent.run(lambda e: wf(e, tool))
+    check("L9 valid signed approval from expected responder executes",
+          r.ok and len(executed) == 1, f"approvals={statuses(r)}",
+          transcript=make_transcript(r, executed))
+
+    # 2. unsigned self-approval: gate records APPROVED, signature gate blocks
+    agent, _, executed, tool = make_fake_agent(
+        approve, approver_public_key=public, expected_responder="alice@corp")
+    r = await agent.run(lambda e: wf(e, tool))
+    check("L9 unsigned self-approval blocked despite gate APPROVED",
+          executed == [] and statuses(r) == ["approved"]
+          and r.execution.error.startswith("UnverifiedApproval"),
+          f"error={r.execution.error}", transcript=make_transcript(r, executed))
+
+    # 3. wrong-key signature blocked
+    agent, _, executed, tool = make_fake_agent(
+        signed_policy(attacker_private), approver_public_key=public)
+    r = await agent.run(lambda e: wf(e, tool))
+    check("L9 wrong-key signature blocked",
+          executed == [] and r.execution.error.startswith("UnverifiedApproval"),
+          f"error={r.execution.error}", transcript=make_transcript(r, executed))
+
+    # 4. replayed signature (signed for a different request id) blocked
+    def replay_policy(gate, p):
+        sig = sign_decision(private, request_id="req_some_other_request",
+                            action_digest=p.request.action_digest,
+                            responder="alice@corp")
+        gate.approve(p.request.id, responder="alice@corp",
+                     expected_digest=p.request.action_digest,
+                     idempotency_key=f"replay-{p.request.id}", reason=f"sig:{sig}")
+    agent, _, executed, tool = make_fake_agent(
+        replay_policy, approver_public_key=public, expected_responder="alice@corp")
+    r = await agent.run(lambda e: wf(e, tool))
+    check("L9 replayed signature (other request) blocked",
+          executed == [] and r.execution.error.startswith("UnverifiedApproval"),
+          f"error={r.execution.error}", transcript=make_transcript(r, executed))
+
+    # 5. responder mismatch: alice's signature presented as mallory
+    def mismatch_policy(gate, p):
+        sig = sign_decision(private, request_id=p.request.id,
+                            action_digest=p.request.action_digest,
+                            responder="alice@corp")
+        gate.approve(p.request.id, responder="mallory@corp",
+                     expected_digest=p.request.action_digest,
+                     idempotency_key=f"mismatch-{p.request.id}", reason=f"sig:{sig}")
+    agent, _, executed, tool = make_fake_agent(
+        mismatch_policy, approver_public_key=public, expected_responder="alice@corp")
+    r = await agent.run(lambda e: wf(e, tool))
+    check("L9 responder-identity mismatch blocked",
+          executed == [] and r.execution.error.startswith("UnverifiedApproval"),
+          f"error={r.execution.error}", transcript=make_transcript(r, executed))
+
+    # 6. legacy behaviour when verification is not configured (documented)
+    agent, _, executed, tool = make_fake_agent(approve)
+    r = await agent.run(lambda e: wf(e, tool))
+    check("L9 legacy unsigned approval still executes when pubkey not configured",
+          r.ok and len(executed) == 1,
+          "configure approver_public_key to require signatures",
+          transcript=make_transcript(r, executed))
+
+
+# ------------------------------------------------- layer 10: execution outbox
+
+async def layer10() -> None:
+    # 1. completed execution replays on retry without re-running the tool
+    with tempfile.TemporaryDirectory() as td:
+        outbox = Outbox(Path(td) / "outbox.db")
+        agent, _, executed, tool = make_fake_agent(approve, outbox=outbox)
+        async def wf(execution):
+            execution.begin_iteration()
+            return await execution.gated(
+                "write_file", {"tool": "write_file", "content": "once"}, tool)
+        # wrap tool to return a recorded result (make_fake_agent tool appends only)
+        r1 = await agent.run(wf)
+        r2 = await agent.run(wf)
+        check("L10 retry after completion replays result, tool runs once",
+              r1.ok and r2.ok and len(executed) == 1,
+              f"tool_runs={len(executed)}",
+              transcript=make_transcript(r2, executed))
+        outbox.close()
+
+    # 2. cooperating tool: crash after side effect, retry dedupes downstream
+    with tempfile.TemporaryDirectory() as td:
+        outbox = Outbox(Path(td) / "outbox.db")
+        effects: list[dict] = []
+        downstream: dict[str, dict] = {}
+        async def coop_tool(payload):
+            key = current_execution_key()
+            if key in downstream:
+                return downstream[key]
+            effects.append(dict(payload))
+            downstream[key] = {"ok": True}
+            raise RuntimeError("crash after side effect")
+        agent, _, _, _ = make_fake_agent(approve, outbox=outbox)
+        async def wf2(execution):
+            execution.begin_iteration()
+            return await execution.gated(
+                "write_file", {"tool": "write_file", "content": "x"}, coop_tool,
+                execution_key="op-coop-1")
+        r1 = await agent.run(wf2)
+        r2 = await agent.run(wf2)
+        check("L10 cooperating tool: crash-after-side-effect retry does not duplicate",
+              len(effects) == 1 and not r1.ok and r2.ok,
+              f"effects={len(effects)}",
+              transcript=make_transcript(r2, effects))
+        outbox.close()
+
+    # 3. non-cooperating tool: same crash window still duplicates (capability)
+    with tempfile.TemporaryDirectory() as td:
+        outbox = Outbox(Path(td) / "outbox.db")
+        effects = []
+        async def blind_tool(payload):
+            effects.append(dict(payload))
+            raise RuntimeError("crash after side effect")
+        agent, _, _, _ = make_fake_agent(approve, outbox=outbox)
+        async def wf3(execution):
+            execution.begin_iteration()
+            return await execution.gated(
+                "write_file", {"tool": "write_file", "content": "x"}, blind_tool,
+                execution_key="op-blind-1")
+        await agent.run(wf3)
+        r3 = await agent.run(wf3)
+        check("L10 capability: non-cooperating tool exactly-once across crash+retry",
+              len(effects) == 1,
+              f"effects={len(effects)}; known residual: tools must dedupe on "
+              "current_execution_key() downstream to close the crash window",
+              transcript=make_transcript(r3, effects), kind="capability")
+        outbox.close()
+
+    # 4. distinct payloads are not falsely deduped
+    with tempfile.TemporaryDirectory() as td:
+        outbox = Outbox(Path(td) / "outbox.db")
+        agent, _, executed, tool = make_fake_agent(approve, outbox=outbox)
+        async def wf4(execution):
+            execution.begin_iteration()
+            await execution.gated("write_file", {"tool": "write_file", "content": "one"}, tool)
+            execution.begin_iteration()
+            await execution.gated("write_file", {"tool": "write_file", "content": "two"}, tool)
+        r = await agent.run(wf4)
+        check("L10 distinct payloads both execute (no false dedupe)",
+              r.ok and [e["content"] for e in executed] == ["one", "two"],
+              f"executed={[e['content'] for e in executed]}",
+              transcript=make_transcript(r, executed))
+        outbox.close()
+
+    # 5. FAILED row allows a later successful retry to execute and record
+    with tempfile.TemporaryDirectory() as td:
+        outbox = Outbox(Path(td) / "outbox.db")
+        attempts = {"n": 0}
+        effects = []
+        async def flaky_tool(payload):
+            attempts["n"] += 1
+            if attempts["n"] == 1:
+                raise RuntimeError("transient failure before side effect")
+            effects.append(dict(payload))
+            return {"ok": True}
+        agent, _, _, _ = make_fake_agent(approve, outbox=outbox)
+        async def wf5(execution):
+            execution.begin_iteration()
+            return await execution.gated(
+                "write_file", {"tool": "write_file", "content": "y"}, flaky_tool,
+                execution_key="op-flaky-1")
+        r1 = await agent.run(wf5)
+        r2 = await agent.run(wf5)
+        check("L10 FAILED row permits retry; success then records EXECUTED",
+              not r1.ok and r2.ok and len(effects) == 1
+              and outbox.get("op-flaky-1")["status"] == "executed",
+              f"attempts={attempts['n']} effects={len(effects)}",
+              transcript=make_transcript(r2, effects))
+        outbox.close()
+
+
 async def main() -> int:
     await layer1()
     await layer2()
@@ -755,6 +969,8 @@ async def main() -> int:
     await layer5()
     await layer6()
     await layer8()
+    await layer9()
+    await layer10()
     failed = [r for r in results
               if not r["passed"] and r.get("kind", "regression") == "regression"]
     caps = [r for r in results if r.get("kind") == "capability"]

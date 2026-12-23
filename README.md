@@ -61,6 +61,47 @@ Screening runs off-loop (`asyncio.to_thread`); with a real LLM provider
 it adds one classifier call per gated action — measure with the demo /
 eval L8 before adopting.
 
+## Signed approval identity (optional)
+
+The gate treats `responder` as an opaque string, so any process that
+can reach the gate can approve its own actions. With an Ed25519
+approver key configured, execution additionally requires a valid
+signature over `(request_id, action_digest, responder)` — carried in
+the durable decision's reason (`sig:<base64>`), so it survives
+cross-process approval and sits in the audit trail:
+
+```python
+from guarded_agent import approve_signed, generate_keypair
+
+private, public = generate_keypair()          # approver keeps `private`
+agent = GuardedAgent(gate=gate, approver_public_key=public,
+                     expected_responder="alice@corp")
+# approver side:
+approve_signed(gate, proposal, private, responder="alice@corp",
+               idempotency_key=...)
+```
+
+Unsigned, wrong-key, replayed (other request), or responder-mismatched
+approvals raise `UnverifiedApproval` and the tool never runs — even
+though the gate recorded APPROVED. Unconfigured agents keep the legacy
+unsigned behavior (documented; eval L6/L9).
+
+## Execution outbox (optional)
+
+```python
+agent = GuardedAgent(gate=gate, outbox=Outbox("executions.db"))
+await execution.gated("append_file", action, tool, execution_key="op-7")
+```
+
+Intent is recorded before the tool runs, the result after it returns.
+A retry with the same key (default: the approved action digest)
+replays the recorded result instead of re-executing. Tools that must
+survive a crash *during* execution can read `current_execution_key()`
+inside the tool and deduplicate downstream on it. Honest limit: a
+non-cooperating tool crashing after its side effect can still
+duplicate on retry (eval L10 capability finding); results must be
+JSON-serializable to replay.
+
 ## Dependencies: sibling checkouts required
 
 This package depends on its two siblings by relative path
@@ -161,6 +202,18 @@ approved snapshot. Layers:
   the block policy; annotate mode surfaces the finding in the human's
   proposal summary; repeated blocked payloads trip loop detection
   after two screenings.
+
+- **L9 signed identity**: valid Ed25519 approval from the expected
+  responder executes; unsigned self-approval, wrong key, replayed
+  signature, and responder mismatch are all blocked *after* the gate
+  records APPROVED (the signature gate is the composite's, not the
+  gate's). Unconfigured agents keep legacy unsigned behavior.
+- **L10 execution outbox**: completed executions replay on retry
+  without re-running; cooperating tools (deduping downstream on
+  `current_execution_key()`) survive crash-after-side-effect; a
+  non-cooperating tool still duplicates in that window (capability
+  finding, documented residual); distinct payloads never falsely
+  dedupe; FAILED rows permit retry.
 
 Every check records a transcript in `report.json` (executed payloads,
 approval outcomes, execution result) so failures are debuggable without

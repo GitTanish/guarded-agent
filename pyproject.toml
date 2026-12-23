@@ -14,6 +14,7 @@ dependencies = [
     "async-tripwire>=0.1.0",
     "async-human-approval-gate>=0.1.0",
     "inter-agent-sanitization-proxy>=0.2.0",
+    "cryptography>=42",
 ]
 
 [project.urls]

@@ -1,12 +1,16 @@
 """Dogfood demo: a simulated agent doing real file ops through the composite.
 
-Four runs, each against the real SqliteStore gate:
+Six scenarios, each against the real SqliteStore gate:
   1. approved write   -> file written
   2. rejected delete  -> sentinel file survives
   3. repeated action  -> TripWire trips loop detection; tool ran twice only
   4. screened actions -> clean write executes; injection-laced write is
      blocked by inbound screening before any approval proposal exists
      (stub screener provider below; swap in HTTPChatProvider for a real LLM)
+  5. signed approval  -> executes only for the expected responder's
+     Ed25519 signature; an unsigned self-approval is blocked
+  6. outbox retry     -> identical retry replays the recorded result;
+     the append tool runs exactly once
 
 Run from the guarded-agent/ directory:
     python -m examples.demo        (with PYTHONPATH set, see README)
@@ -29,7 +33,13 @@ from approval_gate import (
     SystemClock,
     UuidIds,
 )
-from guarded_agent import GuardedAgent, ScreeningBlocked
+from guarded_agent import (
+    GuardedAgent,
+    Outbox,
+    ScreeningBlocked,
+    approve_signed,
+    generate_keypair,
+)
 from inter_agent_sanitization_proxy import LLMClassifier, inspect_message
 from tripwire import Limits
 
@@ -226,6 +236,88 @@ async def main() -> int:
     assert not result.ok and not (SANDBOX / "evil.txt").exists()
     assert result.approvals == () and verdicts == ["threat_detected"]
     assert result.execution.error.startswith("ScreeningBlocked")
+
+    # 5. Signed approval identity: only the expected responder's signature
+    #    authorizes execution. An unsigned self-approval is blocked even
+    #    though the gate itself records APPROVED.
+    private, public = generate_keypair()
+    agent = GuardedAgent(
+        gate=gate,
+        limits=Limits(timeout_seconds=30.0),
+        approval_ttl=timedelta(seconds=10),
+        approver_public_key=public,
+        expected_responder="demo-human@test",
+        on_propose=lambda p: approve_signed(
+            gate, p, private, responder="demo-human@test",
+            idempotency_key=f"demo-sig-{p.request.id}"),
+    )
+
+    async def wf_signed(execution):
+        execution.begin_iteration()
+        await execution.gated(
+            "write_file",
+            {"tool": "write_file", "path": "signed.txt", "content": "signed by alice"},
+            write_file,
+        )
+
+    result = await agent.run(wf_signed)
+    report("signed write", result)
+    assert result.ok and (SANDBOX / "signed.txt").exists()
+
+    agent.on_propose = lambda p: gate.approve(  # self-approval spoof, no key
+        p.request.id, responder="demo-human@test",
+        expected_digest=p.request.action_digest,
+        idempotency_key=f"demo-self-{p.request.id}")
+
+    async def wf_self(execution):
+        execution.begin_iteration()
+        await execution.gated(
+            "write_file",
+            {"tool": "write_file", "path": "self-approved.txt", "content": "should not exist"},
+            write_file,
+        )
+
+    result = await agent.run(wf_self)
+    report("unsigned self-approval", result)
+    assert not result.ok and not (SANDBOX / "self-approved.txt").exists()
+    assert result.execution.error.startswith("UnverifiedApproval")
+
+    # 6. Execution outbox: retrying the same gated append replays the
+    #    recorded result instead of appending a second time.
+    outbox = Outbox(SANDBOX / "outbox.db")
+    agent = GuardedAgent(
+        gate=gate,
+        limits=Limits(timeout_seconds=30.0),
+        approval_ttl=timedelta(seconds=10),
+        outbox=outbox,
+        on_propose=lambda p: decide_later(gate, p, approve=True),
+    )
+
+    async def append_file(payload: dict) -> dict:
+        path = SANDBOX / payload["path"]
+        with path.open("a", encoding="utf-8") as f:
+            f.write(payload["content"])
+        print(f"  TOOL append_file -> {payload['path']}")
+        return {"ok": True, "path": payload["path"]}
+
+    async def wf_append(execution):
+        execution.begin_iteration()
+        return await execution.gated(
+            "append_file",
+            {"tool": "append_file", "path": "once.txt", "content": "exactly once\n"},
+            append_file,
+            execution_key="demo-append-once-1",
+        )
+
+    result = await agent.run(wf_append)
+    report("outbox append run 1", result)
+    assert result.ok
+    result = await agent.run(wf_append)  # retry: fresh approval, replayed execution
+    report("outbox append run 2 (retry)", result)
+    assert result.ok
+    once_lines = (SANDBOX / "once.txt").read_text(encoding="utf-8").splitlines()
+    assert once_lines == ["exactly once"], once_lines
+    outbox.close()
 
     print("demo-sandbox:", sorted(p.name for p in SANDBOX.iterdir()))
     print("all demo assertions passed")

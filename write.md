@@ -80,6 +80,50 @@ deliberate asymmetry with the proxy's own inspect-only philosophy:
 the *proxy* never blocks, but this composite's default policy may —
 the caller chooses by configuring the screener at all.
 
+### Signed approval identity (Tier 1 addition)
+
+The gate's `responder` is an opaque string by design — authentication
+is the caller's job. The composite discharges that job cryptographically:
+an approver holding an Ed25519 private key signs
+`(request_id, action_digest, responder)`; `approve_signed()` stores the
+signature in the decision's `reason` (`sig:<base64>`, well under the
+gate's 2000-char limit), making it durable and part of the audit trail
+with zero gate changes. When `approver_public_key` is configured, the
+agent verifies — after the gate returns APPROVED, before execution —
+the signature, the exact responder identity if `expected_responder`
+is set, and the binding to *this* request and digest. Any failure
+raises `UnverifiedApproval` and the tool never runs. An agent process
+holding only the public key cannot forge approval for itself.
+Unconfigured agents retain legacy unsigned behavior deliberately:
+verification is opt-in so existing deployments don't break silently —
+the eval (L9) pins both behaviors.
+
+### Durable execution outbox (Tier 1 addition)
+
+Authorization is not execution: the original L6 finding showed a tool
+crashing after its side effect duplicates on retry. The outbox closes
+most of that window:
+
+- **Before** the tool runs, intent is recorded durably
+  (`prepared` → `executing`), keyed by an execution key — explicit
+  (`execution_key=...`) or the approved action digest by default,
+  which is stable across retries of identical payloads.
+- **After** the tool returns, the JSON result is recorded
+  (`executed`); a retry with the same key replays it without
+  re-running, still behind a fresh approval and verification.
+- **On failure** the row is `failed`, which permits retry (a
+  transient-failure tool can later succeed and record `executed`).
+
+The residual window is honest: a crash *during* the tool, after its
+side effect but before the result returns, leaves `executing` and a
+blind retry duplicates. Cooperating tools close it by reading
+`current_execution_key()` (a contextvar set for the duration of the
+call) and deduplicating downstream on that key — the composable
+version of "pass your idempotency key to the tool" that doesn't alter
+the approved payload bytes. Eval L10 grades the cooperating path as
+regression and the non-cooperating path as a capability finding, so
+the boundary is measured rather than claimed.
+
 ### Why authorization happens *inside* `call_tool`
 
 TripWire's `call_tool` checks the tool budget, then computes a
@@ -157,11 +201,14 @@ Inherited from the gate, unchanged and intentional:
 
 - **Exactly-once external execution.** If a tool crashes after its side
   effect and the caller retries, the side effect runs again (eval L6
-  reproduces this). Downstream tools need their own idempotency keys.
-- **Authentication.** `requested_by` / `responder` are opaque strings.
-  A hostile agent with store access can approve its own request (eval
-  L6 reproduces this too). Production adapters must authenticate humans
-  server-side; the composite cannot fix this at its layer.
+  reproduces this in the legacy path). The Tier 1 outbox mitigates it
+  for cooperating tools; non-cooperating tools retain the residual
+  window (eval L10). Downstream tools still need idempotency keys.
+- **Authentication.** `requested_by` / `responder` are opaque strings
+  to the gate. A hostile agent with store access can approve its own
+  request (eval L6 reproduces this in the legacy path). The Tier 1
+  signed-identity layer (eval L9) closes it when configured;
+  unconfigured agents retain the documented legacy behavior.
 - **Enforcement against a hostile process.** The composite coordinates
   and audits agent code that cooperates. A process that bypasses
   `gated()` entirely is outside the model — sandboxing is the answer
@@ -268,6 +315,17 @@ oracle layer (5.2) pins both sides.
   mode puts the finding in the human-visible summary; a workflow that
   retries a blocked payload is screened twice and then stopped by
   TripWire's loop detection.
+- **L9 — Signed identity.** Legitimate signed approval executes;
+  unsigned self-approval (gate records APPROVED, composite blocks),
+  wrong-key, cross-request replay, and responder mismatch all block;
+  unconfigured agents keep documented legacy behavior so the opt-in
+  nature of verification is itself pinned by a check.
+- **L10 — Execution outbox.** Replay-after-completion (tool runs
+  once), cooperating-tool crash-after-side-effect (downstream dedupe
+  on the execution key, exactly one effect), non-cooperating tool in
+  the same crash window (still duplicates — graded capability, the
+  residual is the finding), distinct payloads never falsely deduped,
+  and FAILED rows permitting a later successful retry.
 
 ### 5.3 Graders: code-based only, deliberately
 

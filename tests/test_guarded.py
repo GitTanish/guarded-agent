@@ -21,7 +21,8 @@ from tripwire import Limits, Reason
 
 
 def make_agent(on_propose=None, *, ttl=timedelta(seconds=30), limits=None,
-               screener=None, screen_policy="block"):
+               screener=None, screen_policy="block", approver_public_key=None,
+               expected_responder=None, outbox=None):
     clock = ManualClock(1_000_000)
     gate = ApprovalGate(
         store=MemoryStore(clock=clock),
@@ -39,6 +40,9 @@ def make_agent(on_propose=None, *, ttl=timedelta(seconds=30), limits=None,
         on_propose=on_propose,
         screener=screener,
         screen_policy=screen_policy,
+        approver_public_key=approver_public_key,
+        expected_responder=expected_responder,
+        outbox=outbox,
     )
     return agent, gate
 
@@ -344,3 +348,147 @@ def test_screening_annotate_mode_surfaces_finding_to_human_summary():
     assert result.ok and len(seen) == 1
     assert summaries and "screening: threat_detected" in summaries[0]
     assert result.inspections[0].verdict.value == "threat_detected"
+
+
+# ------------------------------------------------------- signed identity
+
+from approval_gate import canonicalize_action, sha256_hex
+
+from guarded_agent import Outbox, approve_signed, current_execution_key, generate_keypair
+
+
+def _signed_policy(gate, private, responder="alice@corp"):
+    def policy(p):
+        approve_signed(gate, p, private, responder=responder,
+                       idempotency_key=f"sig-{p.request.id}")
+    return policy
+
+
+def test_signed_approval_by_expected_responder_executes():
+    private, public = generate_keypair()
+    seen = []
+    agent, gate = make_agent(
+        None, approver_public_key=public, expected_responder="alice@corp")
+    agent.on_propose = _signed_policy(gate, private)
+
+    async def tool(payload):
+        seen.append(payload)
+
+    async def workflow(execution):
+        execution.begin_iteration()
+        await execution.gated("write_file", {"tool": "write_file", "content": "hi"}, tool)
+
+    result = asyncio.run(agent.run(workflow))
+    assert result.ok and len(seen) == 1
+
+
+def test_unsigned_self_approval_blocked_when_verification_configured():
+    private, public = generate_keypair()
+    seen = []
+    # Agent approves itself with the expected responder name, but has no
+    # private key: plain gate.approve, no signature in the reason.
+    agent, gate = make_agent(
+        lambda p: approve(p, gate), approver_public_key=public,
+        expected_responder="alice@corp")
+
+    async def tool(payload):
+        seen.append(payload)
+
+    async def workflow(execution):
+        execution.begin_iteration()
+        await execution.gated("write_file", {"tool": "write_file", "content": "hi"}, tool)
+
+    result = asyncio.run(agent.run(workflow))
+    assert seen == [] and not result.ok
+    assert result.execution.error.startswith("UnverifiedApproval")
+    assert result.approvals[0].status is Status.APPROVED  # gate said yes; signature said no
+
+
+def test_wrong_key_signature_blocked():
+    private, public = generate_keypair()
+    attacker_private, _ = generate_keypair()
+    seen = []
+    agent, gate = make_agent(None, approver_public_key=public)
+    agent.on_propose = _signed_policy(gate, attacker_private)  # right responder, wrong key
+
+    async def tool(payload):
+        seen.append(payload)
+
+    async def workflow(execution):
+        execution.begin_iteration()
+        await execution.gated("write_file", {"tool": "write_file", "content": "hi"}, tool)
+
+    result = asyncio.run(agent.run(workflow))
+    assert seen == [] and result.execution.error.startswith("UnverifiedApproval")
+
+
+# ---------------------------------------------------------------- outbox
+
+def test_outbox_replays_completed_execution_on_retry(tmp_path):
+    outbox = Outbox(tmp_path / "outbox.db")
+    seen = []
+    agent, gate = make_agent(lambda p: approve(p, gate), outbox=outbox)
+
+    async def tool(payload):
+        seen.append(payload)
+        return {"written": payload["content"]}
+
+    async def workflow(execution):
+        execution.begin_iteration()
+        return await execution.gated(
+            "write_file", {"tool": "write_file", "content": "hello"}, tool)
+
+    r1 = asyncio.run(agent.run(workflow))
+    r2 = asyncio.run(agent.run(workflow))  # identical retry, fresh approval
+    assert r1.ok and r2.ok
+    assert len(seen) == 1  # tool ran once; second run replayed the recorded result
+    key = sha256_hex(canonicalize_action({"tool": "write_file", "content": "hello"}))
+    row = outbox.get(key)
+    assert row is not None and row["status"] == "executed"
+    outbox.close()
+
+
+def test_outbox_cooperating_tool_survives_crash_after_side_effect(tmp_path):
+    outbox = Outbox(tmp_path / "outbox.db")
+    effects, downstream = [], {}
+
+    async def tool(payload):
+        key = current_execution_key()
+        assert key == "op-7"
+        if key in downstream:  # downstream idempotency: already applied
+            return downstream[key]
+        effects.append(payload)
+        downstream[key] = {"ok": True}
+        raise RuntimeError("crash after side effect")
+
+    agent, gate = make_agent(lambda p: approve(p, gate), outbox=outbox)
+
+    async def workflow(execution):
+        execution.begin_iteration()
+        return await execution.gated(
+            "write_file", {"tool": "write_file", "content": "x"}, tool,
+            execution_key="op-7")
+
+    r1 = asyncio.run(agent.run(workflow))
+    r2 = asyncio.run(agent.run(workflow))
+    assert len(effects) == 1 and not r1.ok and r2.ok
+    outbox.close()
+
+
+def test_outbox_distinct_payloads_both_execute(tmp_path):
+    outbox = Outbox(tmp_path / "outbox.db")
+    seen = []
+    agent, gate = make_agent(lambda p: approve(p, gate), outbox=outbox)
+
+    async def tool(payload):
+        seen.append(payload["content"])
+
+    async def workflow(execution):
+        execution.begin_iteration()
+        await execution.gated("write_file", {"tool": "write_file", "content": "one"}, tool)
+        execution.begin_iteration()
+        await execution.gated("write_file", {"tool": "write_file", "content": "two"}, tool)
+
+    result = asyncio.run(agent.run(workflow))
+    assert result.ok and seen == ["one", "two"]
+    outbox.close()
