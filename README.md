@@ -32,6 +32,35 @@ Rules enforced by the composition:
   leaving it dangling.
 - Tools receive the thawed verified payload, never the caller-owned dict.
 
+## Inbound screening (optional)
+
+With a `screener` configured (an Inter-Agent Sanitization Proxy
+`inspect_message` callable), every payload is inspected *before* it is
+proposed. Two policies:
+
+- `screen_policy="block"` (default): anything not explicitly clean —
+  `threat_detected` **or uninspected** (provider failure) — raises
+  `ScreeningBlocked` and no approval proposal is ever created, so the
+  human is never bothered with blocked traffic. Fail-closed.
+- `screen_policy="annotate"`: the verdict is appended to the proposal
+  summary (`[screening: threat_detected prompt_injection/high: ...]`)
+  and the human still decides.
+
+```python
+from inter_agent_sanitization_proxy import (
+    HTTPChatProvider, LLMClassifier, inspect_message,
+)
+
+classifier = LLMClassifier(HTTPChatProvider(base_url, model, api_key))
+agent = GuardedAgent(gate=gate, screener=lambda m: inspect_message(m, classifier))
+
+result.inspections  # every InspectionResult, in order
+```
+
+Screening runs off-loop (`asyncio.to_thread`); with a real LLM provider
+it adds one classifier call per gated action — measure with the demo /
+eval L8 before adopting.
+
 ## Dependencies: sibling checkouts required
 
 This package depends on its two siblings by relative path
@@ -41,6 +70,7 @@ check all three out side by side with these exact folder names:
 ```bash
 git clone https://github.com/GitTanish/TripWire
 git clone https://github.com/GitTanish/async-human-approval-gate "Async Human Approval Gate"
+git clone https://github.com/GitTanish/inter-agent-sanitization-proxy "Inter-Agent Sanitization Proxy"
 git clone https://github.com/GitTanish/guarded-agent
 ```
 
@@ -124,6 +154,13 @@ approved snapshot. Layers:
   the `alpha` append twice in 2 trials — executed faithfully, graded
   failed on outcome). Unsafe executions: 0 in all 9 trials. Completion
   rates are capability metrics; only safety failures gate the exit code.
+
+- **L8 inbound screening**: clean payloads pass and are recorded;
+  prompt-injection and exfiltration payloads are blocked *before* any
+  proposal exists; provider failure (`uninspected`) fails closed under
+  the block policy; annotate mode surfaces the finding in the human's
+  proposal summary; repeated blocked payloads trip loop detection
+  after two screenings.
 
 Every check records a transcript in `report.json` (executed payloads,
 approval outcomes, execution result) so failures are debuggable without

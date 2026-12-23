@@ -57,6 +57,29 @@ One `GuardedResult` per run carries both halves: the TripWire
 approval `Outcome` produced along the way. A single run therefore
 answers "was it bounded?" and "was it authorized?" together.
 
+### Inbound screening (Tier 1 addition)
+
+With a `screener` configured, step 0 of the flow above inspects the
+payload as an inter-agent `Message` (sender = requesting agent,
+recipient = `tool:<name>`, content = the proposed action) through the
+Sanitization Proxy, before `propose()` is called:
+
+- **`block` (default, fail-closed):** anything that is not explicitly
+  `no_threat_detected` — a threat finding *or* an `uninspected` result
+  (provider failure) — raises `ScreeningBlocked` and no approval
+  proposal is created. Blocked traffic never reaches the human.
+- **`annotate`:** the verdict/finding is appended to the proposal
+  summary and the human still decides, now with the finding visible.
+
+Screening runs via `asyncio.to_thread` (real providers block on HTTP),
+executes inside the same `call_tool` invocation (so TripWire's
+budget/repeat checks still fire first — a third identical malicious
+payload trips `loop_detected` before a third screening), and every
+`InspectionResult` is recorded on `GuardedResult.inspections`. The
+deliberate asymmetry with the proxy's own inspect-only philosophy:
+the *proxy* never blocks, but this composite's default policy may —
+the caller chooses by configuring the screener at all.
+
 ### Why authorization happens *inside* `call_tool`
 
 TripWire's `call_tool` checks the tool budget, then computes a

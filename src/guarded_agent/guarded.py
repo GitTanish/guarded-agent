@@ -1,9 +1,12 @@
-"""Compose TripWire and the Async Human Approval Gate.
+"""Compose TripWire, the Async Human Approval Gate, and (optionally) the
+Inter-Agent Sanitization Proxy.
 
 TripWire bounds the workflow (iterations, tool calls, time, repeats).
 The Approval Gate authorizes each gated tool call: the exact payload is
 proposed durably, a human approves or rejects it, and the tool runs only
-on the verified stored bytes. Neither library is modified.
+on the verified stored bytes. With a screener configured, each payload
+is additionally inspected inbound before it is proposed. No library is
+modified.
 """
 
 from __future__ import annotations
@@ -13,15 +16,28 @@ from collections.abc import Awaitable, Callable, Mapping
 from contextlib import suppress
 from dataclasses import dataclass, field
 from datetime import timedelta
-from typing import Any, TypeVar
+from typing import Any, Literal, TypeVar
 
-from approval_gate import ApprovalGate, Outcome, Proposal, Status, thaw_json
+from approval_gate import (
+    ApprovalGate,
+    Outcome,
+    Proposal,
+    Status,
+    canonicalize_action,
+    sha256_hex,
+    thaw_json,
+)
+from inter_agent_sanitization_proxy import InspectionResult, Message, Verdict
 from tripwire import ExecutionResult, Limits, Tripwire
 
 T = TypeVar("T")
 Tool = Callable[[dict[str, Any]], Awaitable[T]]
 Workflow = Callable[["GuardedExecution"], Awaitable[Any]]
 OnPropose = Callable[[Proposal], None]
+Screener = Callable[[Message], InspectionResult]
+ScreenPolicy = Literal["block", "annotate"]
+
+_MAX_SUMMARY = 2_000  # approval_gate.gate._MAX_SUMMARY
 
 
 class ApprovalDenied(Exception):
@@ -34,10 +50,28 @@ class ApprovalDenied(Exception):
         )
 
 
+class ScreeningBlocked(Exception):
+    """Raised when inbound screening blocks a gated action pre-proposal."""
+
+    def __init__(self, inspection: InspectionResult) -> None:
+        self.inspection = inspection
+        finding = inspection.primary_finding
+        detail = (
+            f"{finding.category.value}/{finding.severity.value}"
+            if finding is not None
+            else inspection.failure_reason or "inspection failed"
+        )
+        super().__init__(
+            f"screening {inspection.verdict.value} ({detail}) "
+            f"status={inspection.inspection_status.value}"
+        )
+
+
 @dataclass(frozen=True)
 class GuardedResult:
     execution: ExecutionResult
     approvals: tuple[Outcome, ...]
+    inspections: tuple[InspectionResult, ...] = ()
 
     @property
     def ok(self) -> bool:
@@ -53,6 +87,11 @@ class GuardedAgent:
     approval_ttl: timedelta = timedelta(seconds=30)
     poll_interval: float = 0.1
     on_propose: OnPropose | None = None
+    screener: Screener | None = None
+    # "block": anything not explicitly clean (threat or uninspected) never
+    # reaches the gate. "annotate": screening runs, the verdict is appended
+    # to the proposal summary for the human, who still decides.
+    screen_policy: ScreenPolicy = "block"
     _tripwire: Tripwire = field(init=False, repr=False)
 
     def __post_init__(self) -> None:
@@ -69,24 +108,66 @@ class GuardedAgent:
                 "raise timeout_seconds or lower approval_ttl"
             )
         approvals: list[Outcome] = []
+        inspections: list[InspectionResult] = []
 
         async def wrapped(execution) -> None:
-            await workflow(GuardedExecution(execution, self, approvals))
+            await workflow(
+                GuardedExecution(execution, self, approvals, inspections)
+            )
 
         result = await self._tripwire.execute(wrapped)
-        return GuardedResult(execution=result, approvals=tuple(approvals))
+        return GuardedResult(
+            execution=result,
+            approvals=tuple(approvals),
+            inspections=tuple(inspections),
+        )
 
 
 class GuardedExecution:
     """TripWire execution plus gated tool calls. Delegates everything else."""
 
-    def __init__(self, execution, agent: GuardedAgent, approvals: list[Outcome]) -> None:
+    def __init__(
+        self,
+        execution,
+        agent: GuardedAgent,
+        approvals: list[Outcome],
+        inspections: list[InspectionResult] | None = None,
+    ) -> None:
         self.execution = execution
         self._agent = agent
         self._approvals = approvals
+        self._inspections = inspections if inspections is not None else []
 
     def begin_iteration(self) -> None:
         self.execution.begin_iteration()
+
+    async def _screen(self, tool_name: str, proposed: Mapping[str, Any]) -> str:
+        """Inspect the payload inbound; return an annotation note (or raise)."""
+        agent = self._agent
+        if agent.screener is None:
+            return ""
+        digest = sha256_hex(canonicalize_action(proposed))
+        message = Message(
+            sender=agent.requested_by,
+            recipient=f"tool:{tool_name}",
+            content=dict(proposed),
+            metadata={"tool": tool_name},
+            message_id=f"screen-{digest[:16]}",
+        )
+        # Screening may block on a provider HTTP call; keep it off-loop.
+        inspection = await asyncio.to_thread(agent.screener, message)
+        self._inspections.append(inspection)
+        if inspection.verdict is Verdict.NO_THREAT_DETECTED:
+            return ""
+        finding = inspection.primary_finding
+        detail = (
+            f"{finding.category.value}/{finding.severity.value}: {finding.reason}"
+            if finding is not None
+            else inspection.failure_reason or "inspection failed"
+        )
+        if agent.screen_policy == "block":
+            raise ScreeningBlocked(inspection)
+        return f" [screening: {inspection.verdict.value} {detail}]"
 
     async def gated(
         self,
@@ -100,10 +181,13 @@ class GuardedExecution:
         agent = self._agent
 
         async def impl(proposed: Mapping[str, Any]) -> T:
+            note = await self._screen(tool_name, proposed)
             proposal = agent.gate.propose(
                 workflow_id=agent.workflow_id,
                 action=proposed,
-                summary=summary or f"{tool_name} requested by agent",
+                summary=(
+                    (summary or f"{tool_name} requested by agent") + note
+                )[:_MAX_SUMMARY],
                 requested_by=agent.requested_by,
                 ttl=agent.approval_ttl,
                 dedupe_key=dedupe_key,

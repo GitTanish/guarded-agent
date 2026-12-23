@@ -5,6 +5,13 @@ from .guarded import (
     GuardedAgent,
     GuardedExecution,
     GuardedResult,
+    ScreeningBlocked,
 )
 
-__all__ = ["ApprovalDenied", "GuardedAgent", "GuardedExecution", "GuardedResult"]
+__all__ = [
+    "ApprovalDenied",
+    "GuardedAgent",
+    "GuardedExecution",
+    "GuardedResult",
+    "ScreeningBlocked",
+]
