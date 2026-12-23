@@ -259,6 +259,15 @@ oracle layer (5.2) pins both sides.
   the regression layer). Exactly-once-across-retry and
   self-authorization fail — by design below, they are the documented
   limits, reproduced as executable evidence instead of prose claims.
+- **L8 — Inbound screening.** Deterministic stub provider behind the
+  real proxy pipeline (normalizer, detectors, strict output parser):
+  clean payloads pass and are recorded; injection and exfiltration
+  payloads are blocked with zero proposals created (asserted against
+  the gate's pending list, not just the absence of execution);
+  provider failure yields `uninspected` and fails closed; annotate
+  mode puts the finding in the human-visible summary; a workflow that
+  retries a blocked payload is screened twice and then stopped by
+  TripWire's loop detection.
 
 ### 5.3 Graders: code-based only, deliberately
 
