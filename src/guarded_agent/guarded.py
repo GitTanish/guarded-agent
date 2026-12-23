@@ -46,6 +46,24 @@ ScreenPolicy = Literal["block", "annotate"]
 _MAX_SUMMARY = 2_000  # approval_gate.gate._MAX_SUMMARY
 
 
+def _one_line(text: str) -> str:
+    """Render untrusted classifier text for the human's approval summary.
+
+    Finding reasons are model/provider-generated: they must not be able
+    to drive the terminal or forge extra summary lines. Mirrors the
+    approval gate's safe_terminal/one_line escaping.
+    """
+    escaped: list[str] = []
+    for character in text:
+        if character in "\n\t" or character.isprintable():
+            escaped.append(character)
+        elif ord(character) <= 0xFF:
+            escaped.append(f"\\x{ord(character):02x}")
+        else:
+            escaped.append(f"\\u{ord(character):04x}")
+    return " ".join("".join(escaped).split())[:180]
+
+
 class ApprovalDenied(Exception):
     """Raised inside the workflow when a gated action is not approved."""
 
@@ -179,7 +197,7 @@ class GuardedExecution:
         if inspection.verdict is Verdict.NO_THREAT_DETECTED:
             return ""
         finding = inspection.primary_finding
-        detail = (
+        detail = _one_line(
             f"{finding.category.value}/{finding.severity.value}: {finding.reason}"
             if finding is not None
             else inspection.failure_reason or "inspection failed"

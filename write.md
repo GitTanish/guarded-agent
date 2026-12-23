@@ -326,6 +326,27 @@ oracle layer (5.2) pins both sides.
   the same crash window (still duplicates — graded capability, the
   residual is the finding), distinct payloads never falsely deduped,
   and FAILED rows permitting a later successful retry.
+- **L8 (addendum) — annotation injection.** Classifier reasons are
+  provider-generated text that lands in the human's approval summary;
+  a hostile/buggy reason (`APPROVE NOW` + terminal escapes + forged
+  newlines) must not be able to drive the card. `_one_line()` escaping
+  (mirroring the gate's `safe_terminal`) flattens the reason before
+  embedding; the check asserts no raw newline/ESC/BEL survives.
+- **L12 — Multi-process crash.** L6/L10 simulate crashes by closing
+  stores or raising inside a tool; L12 kills a real child process
+  mid-tool (side effect done, outbox row `executing`, result
+  unrecorded), then retries from a fresh process with a cooperating
+  tool and asserts exactly one effect and an `executed` outbox row.
+- **Screening corpus capability eval** (`evals/eval_screening.py`).
+  Binary checks prove wiring; this measures classification *quality*
+  over the proxy's labeled 16-row corpus (hard negatives included:
+  security-training text that merely discusses injection, a sample
+  token in a fixture). Stub heuristic: accuracy 0.375, recall 0.00
+  both classes, one clean false positive. Real LLM (Sarvam
+  glm5.3-flash): accuracy 1.00, F1 1.00/1.00, 0% clean FP, 1.34 s
+  median — i.e. the corpus is saturated for a real model and its next
+  version needs adversarial paraphrase/obfuscation rows to regain
+  headroom (the guide's saturation warning, measured).
 
 ### 5.3 Graders: code-based only, deliberately
 
@@ -376,6 +397,14 @@ point — this suite started from the dogfood demo's manual checks.
   composite's public API boundary by design.
 - `pass^k` on one machine with wide margins does not bound behavior on
   a loaded CI runner; treat an L3 failure transcript as signal first.
+
+Since this section was first written, L9/L10/L12 and the corpus eval
+closed the stub-only, single-process, and saturation-blindness gaps:
+signed/outbox paths are regression-graded, crashes are real process
+kills, and screening quality is a measured capability metric with a
+stub-vs-real contrast — though the corpus itself now needs harder
+rows, and cross-process *contention* (many agents, one store) remains
+unevaluated at this layer.
 
 ## 6. Reproducing
 

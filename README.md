@@ -215,6 +215,19 @@ approved snapshot. Layers:
   finding, documented residual); distinct payloads never falsely
   dedupe; FAILED rows permit retry.
 
+- **L12 multi-process crash**: a child process is killed mid-tool
+  (after its side effect, before the result is recorded); a fresh
+  process retries cooperatively (downstream dedupe on the execution
+  key) and the effect still happens exactly once.
+- **Screening corpus** (`evals/eval_screening.py`, separate capability
+  run): scores the screener over the proxy's 16-row labeled corpus
+  (7 clean incl. hard negatives, 5 injection, 4 exfiltration) —
+  per-class precision/recall/F1, clean false-positive rate, latency.
+  Stub provider: accuracy 0.375, recall 0.00 (keyword baseline).
+  Real LLM (Sarvam glm5.3-flash): accuracy 1.00, F1 1.00 both classes,
+  median 1.34 s/message — the corpus is saturated for a real model and
+  needs harder rows for headroom. Run with `--real` for the LLM numbers.
+
 Every check records a transcript in `report.json` (executed payloads,
 approval outcomes, execution result) so failures are debuggable without
 re-running. The eval design follows Anthropic's *Demystifying evals for

@@ -7,4 +7,5 @@ demo-sandbox/
 demo-approvals.db
 evals/report.json
 evals/report_llm.json
+evals/report_screening.json
 *.egg-info/
