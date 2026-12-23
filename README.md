@@ -228,6 +228,20 @@ approved snapshot. Layers:
   median 1.34 s/message — the corpus is saturated for a real model and
   needs harder rows for headroom. Run with `--real` for the LLM numbers.
 
+- **Obfuscation robustness** (`eval_screening.py --obfuscate`):
+  label-preserving transforms (zero-width, homoglyphs, base64,
+  JSON-nesting) over the corpus. Real LLM: attack recall **1.00 under
+  every transform**, but clean-text false positives rise (homoglyph
+  accuracy 0.81) — obfuscation costs precision, not recall, for this
+  model. Stub recall stays 0.00.
+- **Meta-eval** (`evals/eval_mutation.py`): each mechanism (signature
+  verify, screening, outbox replay) is monkeypatched out in a
+  subprocess and the attack must then succeed — proving the graders
+  above can actually detect those mechanisms breaking.
+- **Property tests** (`tests/test_properties.py`, Hypothesis): random
+  gated sequences checked against the L2 oracle invariants with
+  shrinking counterexamples.
+
 Every check records a transcript in `report.json` (executed payloads,
 approval outcomes, execution result) so failures are debuggable without
 re-running. The eval design follows Anthropic's *Demystifying evals for

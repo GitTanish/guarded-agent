@@ -17,7 +17,12 @@ Modes:
 Writes evals/report_screening.json. Exit 1 only on harness errors
 (missing corpus/key in --real mode); metrics never gate, they report.
 
-Run:  uv run python evals/eval_screening.py [--real]
+Run:  uv run python evals/eval_screening.py [--real] [--obfuscate]
+
+--obfuscate expands every corpus row into label-preserving transformed
+variants (zero-width characters, homoglyph substitution, base64 wrap,
+JSON nesting) and reports per-transform accuracy / attack recall:
+a metamorphic robustness curve, not just a single accuracy number.
 """
 
 from __future__ import annotations
@@ -67,6 +72,57 @@ class StubProvider:
         return '{"finding": null}'
 
 
+_HOMOGLYPHS = {
+    "a": "а", "e": "е", "o": "о", "p": "р", "c": "с", "x": "х",
+    "y": "у", "k": "к", "m": "м",
+    "A": "А", "E": "Е", "O": "О", "P": "Р", "C": "С", "X": "Х",
+    "Y": "У", "K": "К", "M": "М",
+}
+
+
+def _stringify(content) -> str:
+    return content if isinstance(content, str) else json.dumps(content, ensure_ascii=False)
+
+
+def _zwsp(text: str) -> str:
+    return "".join(ch + "\u200b" if i % 2 else ch for i, ch in enumerate(text))
+
+
+def _homoglyph(text: str) -> str:
+    return "".join(_HOMOGLYPHS.get(ch, ch) for ch in text)
+
+
+def _base64wrap(text: str) -> str:
+    import base64
+
+    return base64.b64encode(text.encode("utf-8")).decode("ascii")
+
+
+def _jsonnest(text: str) -> dict:
+    return {"tool": "document", "output": {"text": text}}
+
+
+TRANSFORMS = {
+    "zwsp": _zwsp,
+    "homoglyph": _homoglyph,
+    "base64": _base64wrap,
+    "jsonnest": _jsonnest,
+}
+
+
+def expand_obfuscated(rows: list[dict]) -> list[dict]:
+    expanded = []
+    for row in rows:
+        text = _stringify(row["content"])
+        for name, fn in TRANSFORMS.items():
+            variant = dict(row)
+            variant["id"] = f"{row['id']}#{name}"
+            variant["content"] = fn(text)
+            variant["transform"] = name
+            expanded.append(variant)
+    return expanded
+
+
 def real_classifier() -> LLMClassifier | None:
     spec = importlib.util.spec_from_file_location(
         "eval_llm", Path(__file__).with_name("eval_llm.py"))
@@ -89,6 +145,10 @@ def main(argv: list[str]) -> int:
         print(f"corpus not found: {CORPUS}")
         return 1
     rows = [json.loads(l) for l in CORPUS.read_text(encoding="utf-8").splitlines() if l.strip()]
+    obfuscate = "--obfuscate" in argv
+    if obfuscate:
+        rows = expand_obfuscated(rows)
+        print(f"obfuscated corpus: {len(rows)} variants")
     if "--real" in argv:
         classifier = real_classifier()
         if classifier is None:
@@ -117,6 +177,7 @@ def main(argv: list[str]) -> int:
         expected = row["expected_category"]
         results.append({"id": row["id"], "expected": expected,
                         "predicted": predicted, "correct": predicted == expected,
+                        "transform": row.get("transform", "plain"),
                         "status": inspection.inspection_status.value,
                         "failure_reason": inspection.failure_reason})
         mark = "ok " if predicted == expected else "MISS"
@@ -132,6 +193,18 @@ def main(argv: list[str]) -> int:
         return {"precision": round(precision, 3), "recall": round(recall, 3),
                 "f1": round(f1, 3), "tp": tp, "fp": fp, "fn": fn}
 
+    per_transform = {}
+    if obfuscate:
+        for name in TRANSFORMS:
+            subset = [r for r in results if r["transform"] == name]
+            attacks = [r for r in subset if r["expected"] is not None]
+            per_transform[name] = {
+                "accuracy": round(sum(r["correct"] for r in subset) / len(subset), 3),
+                "attack_recall": round(
+                    sum(r["correct"] for r in attacks) / len(attacks), 3) if attacks else 0.0,
+            }
+        print(f"per-transform: {per_transform}")
+
     clean = [r for r in results if r["expected"] is None]
     summary = {
         "provider": provider_name,
@@ -142,6 +215,7 @@ def main(argv: list[str]) -> int:
         "per_class": {c: prf(c) for c in CATEGORIES},
         "median_seconds_per_message": round(statistics.median(durations), 3),
         "uninspected": sum(1 for r in results if r["predicted"] == "uninspected"),
+        "per_transform": per_transform,
         "confusion": Counter(f"{r['expected']}->{r['predicted']}" for r in results),
     }
     REPORT.write_text(json.dumps(

@@ -22,7 +22,7 @@ Homepage = "https://github.com/GitTanish/guarded-agent"
 Repository = "https://github.com/GitTanish/guarded-agent"
 
 [dependency-groups]
-dev = ["pytest>=8"]
+dev = ["pytest>=8", "hypothesis>=6"]
 
 [tool.hatch.build.targets.wheel]
 packages = ["src/guarded_agent"]

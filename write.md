@@ -404,7 +404,13 @@ signed/outbox paths are regression-graded, crashes are real process
 kills, and screening quality is a measured capability metric with a
 stub-vs-real contrast — though the corpus itself now needs harder
 rows, and cross-process *contention* (many agents, one store) remains
-unevaluated at this layer.
+unevaluated at this layer. Two further upgrades followed: metamorphic
+obfuscation variants (real-model attack recall stays 1.00 under
+zero-width/homoglyph/base64/JSON-nesting transforms, but clean-text
+false positives rise to 14% — obfuscation costs this model precision,
+not recall), Hypothesis property tests against the oracle, and a
+mutation meta-eval proving each grader layer goes red when its
+mechanism is monkeypatched out (verify/screen/outbox all sensitive).
 
 ## 6. Reproducing
 
