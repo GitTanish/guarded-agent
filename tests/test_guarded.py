@@ -538,3 +538,14 @@ def test_outbox_distinct_payloads_both_execute(tmp_path):
     result = asyncio.run(agent.run(workflow))
     assert result.ok and seen == ["one", "two"]
     outbox.close()
+
+
+def test_outbox_concurrent_begin_same_key(tmp_path):
+    from concurrent.futures import ThreadPoolExecutor
+
+    outbox = Outbox(tmp_path / "outbox.db")
+    with ThreadPoolExecutor(max_workers=4) as ex:
+        list(ex.map(lambda _i: outbox.begin("k-threads", "write_file", "d"), range(16)))
+    outbox.mark_executed("k-threads", {"ok": True})
+    assert outbox.get("k-threads")["status"] == "executed"
+    outbox.close()

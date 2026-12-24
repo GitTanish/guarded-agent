@@ -301,7 +301,9 @@ approved snapshot. Layers:
   concurrency, malformed/oversized inputs, and sidecar kill+restart
   durability — 17/17 passing. Found and fixed a real defect:
   oversized-body 413 responses aborted client connections because the
-  request body wasn't drained first.
+  request body wasn't drained first. A live fr-fr session (real LLM
+  agent + real sidecar/console processes, planted injection) is
+  reported in [`docs/fr-test-2026-12-24.md`](docs/fr-test-2026-12-24.md).
 
 Every check records a transcript in `report.json` (executed payloads,
 approval outcomes, execution result) so failures are debuggable without

@@ -199,3 +199,15 @@ def test_audit_trail_records_all_layers(tmp_path):
         assert kinds.get(kind, 0) >= 1, summary
     assert "executed" in summary["by_outcome"]
     audit.close()
+
+
+def test_audit_log_thread_safe(tmp_path):
+    # Regression (fr-test): sidecar handler threads record into an
+    # AuditLog created in the main thread - sqlite must allow it.
+    from concurrent.futures import ThreadPoolExecutor
+
+    audit = AuditLog(tmp_path / "audit.db")
+    with ThreadPoolExecutor(max_workers=4) as ex:
+        list(ex.map(lambda _i: audit.record("x", outcome="y"), range(20)))
+    assert audit.summary()["total"] == 20
+    audit.close()

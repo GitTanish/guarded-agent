@@ -32,6 +32,7 @@ from approval_gate import (
 )
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 
+from .audit import AuditLog
 from .identity import approve_signed
 
 try:
@@ -51,6 +52,7 @@ def run_console(
     lines: Iterable[str],
     emit: Callable[[str], None],
     signing_key: Ed25519PrivateKey | None = None,
+    audit: AuditLog | None = None,
 ) -> list[str]:
     out: list[str] = []
 
@@ -138,6 +140,10 @@ def run_console(
                         expected_digest=r.action_digest,
                         idempotency_key=f"console-{r.id}-{responder}")
                 say(f"approved {r.id} (status={outcome.status.value})")
+                if audit is not None:
+                    audit.record("decision", request_id=r.id,
+                                 outcome=outcome.status.value,
+                                 detail=f"actor={responder} via console")
                 refresh_pending()
             except Exception as exc:  # noqa: BLE001 - console reports, keeps running
                 say(f"error: approve failed: {type(exc).__name__}: {exc}")
@@ -156,6 +162,10 @@ def run_console(
                     idempotency_key=f"console-reject-{r.id}-{responder}",
                     reason=" ".join(rest[1:]))
                 say(f"rejected {r.id} (status={outcome.status.value})")
+                if audit is not None:
+                    audit.record("decision", request_id=r.id,
+                                 outcome=outcome.status.value,
+                                 detail=f"actor={responder} via console")
                 refresh_pending()
             except Exception as exc:  # noqa: BLE001
                 say(f"error: reject failed: {type(exc).__name__}: {exc}")
@@ -171,6 +181,8 @@ def main(argv: list[str] | None = None) -> int:
                         help="approver identity recorded on decisions")
     parser.add_argument("--signing-key", help="PEM Ed25519 private key file; "
                         "approvals are signed when set")
+    parser.add_argument("--audit-db", help="optional unified audit SQLite path; "
+                        "console decisions are recorded there")
     args = parser.parse_args(argv)
     signing_key = None
     if args.signing_key:
@@ -182,11 +194,14 @@ def main(argv: list[str] | None = None) -> int:
     gate = ApprovalGate(store=store, clock=clock, ids=UuidIds(),
                         sync_sleeper=RealSyncSleeper(),
                         async_sleeper=RealAsyncSleeper())
+    audit = AuditLog(args.audit_db) if args.audit_db else None
     try:
         run_console(gate, responder=args.responder, lines=sys.stdin,
-                    emit=print, signing_key=signing_key)
+                    emit=print, signing_key=signing_key, audit=audit)
     finally:
         store.close()
+        if audit is not None:
+            audit.close()
     return 0
 
 

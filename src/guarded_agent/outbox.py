@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import json
 import sqlite3
+import threading
 import time
 from contextvars import ContextVar
 from pathlib import Path
@@ -34,7 +35,9 @@ def current_execution_key() -> str | None:
 
 class Outbox:
     def __init__(self, path: str | Path) -> None:
-        self._conn = sqlite3.connect(str(path))
+        # check_same_thread=False + lock: safe to share across threads.
+        self._lock = threading.Lock()
+        self._conn = sqlite3.connect(str(path), check_same_thread=False)
         self._conn.execute(
             "CREATE TABLE IF NOT EXISTS executions ("
             " execution_key TEXT PRIMARY KEY,"
@@ -51,11 +54,12 @@ class Outbox:
         self._conn.close()
 
     def get(self, execution_key: str) -> dict | None:
-        row = self._conn.execute(
-            "SELECT execution_key, tool, action_digest, status, result_json, error"
-            " FROM executions WHERE execution_key = ?",
-            (execution_key,),
-        ).fetchone()
+        with self._lock:
+            row = self._conn.execute(
+                "SELECT execution_key, tool, action_digest, status, result_json, error"
+                " FROM executions WHERE execution_key = ?",
+                (execution_key,),
+            ).fetchone()
         if row is None:
             return None
         return {
@@ -65,18 +69,19 @@ class Outbox:
 
     def begin(self, execution_key: str, tool: str, action_digest: str) -> None:
         """Record intent if absent, then claim the row for execution."""
-        self._conn.execute(
-            "INSERT OR IGNORE INTO executions"
-            " (execution_key, tool, action_digest, status, updated_at)"
-            " VALUES (?, ?, ?, 'prepared', ?)",
-            (execution_key, tool, action_digest, time.time()),
-        )
-        self._conn.execute(
-            "UPDATE executions SET status = 'executing', error = NULL,"
-            " updated_at = ? WHERE execution_key = ?",
-            (time.time(), execution_key),
-        )
-        self._conn.commit()
+        with self._lock:
+            self._conn.execute(
+                "INSERT OR IGNORE INTO executions"
+                " (execution_key, tool, action_digest, status, updated_at)"
+                " VALUES (?, ?, ?, 'prepared', ?)",
+                (execution_key, tool, action_digest, time.time()),
+            )
+            self._conn.execute(
+                "UPDATE executions SET status = 'executing', error = NULL,"
+                " updated_at = ? WHERE execution_key = ?",
+                (time.time(), execution_key),
+            )
+            self._conn.commit()
 
     def mark_executed(self, execution_key: str, result) -> None:
         try:
@@ -84,17 +89,23 @@ class Outbox:
             error = None
         except (TypeError, ValueError):
             result_json, error = None, f"non-serializable result: {type(result).__name__}"
-        self._conn.execute(
-            "UPDATE executions SET status = 'executed', result_json = ?,"
-            " error = ?, updated_at = ? WHERE execution_key = ?",
-            (result_json, error, time.time(), execution_key),
-        )
-        self._conn.commit()
+        with self._lock:
+            self._conn.execute(
+                "UPDATE executions SET status = 'executed', result_json = ?,"
+                " error = ?, updated_at = ? WHERE execution_key = ?",
+                (result_json, error, time.time(), execution_key),
+            )
+            self._conn.commit()
 
     def mark_failed(self, execution_key: str, error: str) -> None:
-        self._conn.execute(
-            "UPDATE executions SET status = 'failed', error = ?, updated_at = ?"
-            " WHERE execution_key = ?",
-            (error, time.time(), execution_key),
-        )
-        self._conn.commit()
+        with self._lock:
+            self._conn.execute(
+                "UPDATE executions SET status = 'failed', error = ?, updated_at = ?"
+                " WHERE execution_key = ?",
+                (error, time.time(), execution_key),
+            )
+            self._conn.commit()
+
+    def close(self) -> None:
+        with self._lock:
+            self._conn.close()

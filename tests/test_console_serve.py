@@ -9,7 +9,7 @@ import urllib.request
 from datetime import timedelta
 
 from approval_gate import Status
-from guarded_agent import generate_keypair, verify_decision
+from guarded_agent import AuditLog, generate_keypair, verify_decision
 from guarded_agent.console import run_console
 from guarded_agent.serve import make_server
 from inter_agent_sanitization_proxy import LLMClassifier
@@ -57,6 +57,17 @@ def test_console_signed_approval_verifies():
     assert sig is not None and verify_decision(
         public, sig, request_id=req.id, action_digest=req.action_digest,
         responder="alice@corp")
+
+
+def test_console_records_decisions_in_audit(tmp_path):
+    _agent, gate = make_agent()
+    req = _propose(gate)
+    audit = AuditLog(tmp_path / "audit.db")
+    run_console(gate, responder="alice@corp", lines=["approve 1"],
+                emit=lambda _line: None, audit=audit)
+    assert gate.outcome(req.id).status is Status.APPROVED
+    assert audit.summary()["by_kind"].get("decision") == 1
+    audit.close()
 
 
 def _http(port, method, path, body=None, token=None):
