@@ -294,6 +294,15 @@ approved snapshot. Layers:
   time (403, no proposal), propose → approve (server-signed) →
   verified payload round-trip, reject → verified conflict (409).
 
+- **Rigorous E2E** (`evals/e2e_rigorous.py`; see
+  [`docs/e2e-testing.md`](docs/e2e-testing.md)): real subprocesses for
+  serve + console, real LLM screening, policy file via CLI, signed
+  console approval unlocking a sidecar proposal, 20-client
+  concurrency, malformed/oversized inputs, and sidecar kill+restart
+  durability — 17/17 passing. Found and fixed a real defect:
+  oversized-body 413 responses aborted client connections because the
+  request body wasn't drained first.
+
 Every check records a transcript in `report.json` (executed payloads,
 approval outcomes, execution result) so failures are debuggable without
 re-running. The eval design follows Anthropic's *Demystifying evals for

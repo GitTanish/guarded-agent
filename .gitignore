@@ -9,4 +9,5 @@ evals/report.json
 evals/report_llm.json
 evals/report_screening.json
 evals/report_mutation.json
+evals/report_e2e.json
 *.egg-info/

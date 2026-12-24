@@ -119,6 +119,15 @@ class _Handler(BaseHTTPRequestHandler):
     def _read_json(self) -> dict[str, Any] | None:
         length = int(self.headers.get("Content-Length") or 0)
         if length < 0 or length > MAX_REQUEST_BYTES:
+            # Drain the declared body first: responding and closing with
+            # unread client bytes aborts the connection (TCP RST) and the
+            # client may never read the 413.
+            remaining = max(length, 0)
+            while remaining > 0:
+                chunk = self.rfile.read(min(65536, remaining))
+                if not chunk:
+                    break
+                remaining -= len(chunk)
             self._error(HTTPStatus.REQUEST_ENTITY_TOO_LARGE, "request too large")
             return None
         raw = self.rfile.read(length) if length else b"{}"

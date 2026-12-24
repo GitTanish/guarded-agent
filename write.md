@@ -452,6 +452,16 @@ not recall), Hypothesis property tests against the oracle, and a
 mutation meta-eval proving each grader layer goes red when its
 mechanism is monkeypatched out (verify/screen/outbox all sensitive).
 
+A final layer exists outside the numbered eval: the rigorous E2E
+runbook (`docs/e2e-testing.md`, script `evals/e2e_rigorous.py`)
+exercises the shipped surface as real processes — sidecar and console
+subprocesses, real screening, signed cross-process approval,
+concurrent clients, malformed-input handling, kill+restart. It found
+a transport defect in-process tests could not see (413 responses
+aborted connections because the request body was not drained), fixed
+in `serve.py`. In-process layers prove logic; the E2E layer proves
+the product.
+
 ## 6. Reproducing
 
 ```bash
