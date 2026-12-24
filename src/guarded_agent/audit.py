@@ -1,0 +1,95 @@
+"""Unified audit trail: screening, policy, proposals, decisions, executions.
+
+One append-only SQLite table for every layer of a run, so a single
+query answers "what happened to this action?" across the composite.
+The gate's own transition log remains the system of record for
+decisions; this log is the composite's cross-layer view (the
+production-monitoring hook: alert on kinds/outcomes externally).
+"""
+
+from __future__ import annotations
+
+import sqlite3
+import time
+from pathlib import Path
+
+
+def _safe(text: str, limit: int = 500) -> str:
+    escaped: list[str] = []
+    for character in text:
+        if character in "\n\t" or character.isprintable():
+            escaped.append(character)
+        elif ord(character) <= 0xFF:
+            escaped.append(f"\\x{ord(character):02x}")
+        else:
+            escaped.append(f"\\u{ord(character):04x}")
+    return " ".join("".join(escaped).split())[:limit]
+
+
+class AuditLog:
+    def __init__(self, path: str | Path) -> None:
+        self._conn = sqlite3.connect(str(path))
+        self._conn.execute(
+            "CREATE TABLE IF NOT EXISTS audit_events ("
+            " id INTEGER PRIMARY KEY AUTOINCREMENT,"
+            " ts REAL NOT NULL,"
+            " kind TEXT NOT NULL,"
+            " tool TEXT,"
+            " request_id TEXT,"
+            " outcome TEXT,"
+            " detail TEXT)"
+        )
+        self._conn.commit()
+
+    def close(self) -> None:
+        self._conn.close()
+
+    def record(
+        self,
+        kind: str,
+        *,
+        tool: str | None = None,
+        request_id: str | None = None,
+        outcome: str | None = None,
+        detail: str = "",
+    ) -> None:
+        self._conn.execute(
+            "INSERT INTO audit_events (ts, kind, tool, request_id, outcome, detail)"
+            " VALUES (?, ?, ?, ?, ?, ?)",
+            (time.time(), kind, tool, request_id, outcome, _safe(detail)),
+        )
+        self._conn.commit()
+
+    def events(self, kind: str | None = None, limit: int = 100) -> list[dict]:
+        if kind is None:
+            rows = self._conn.execute(
+                "SELECT id, ts, kind, tool, request_id, outcome, detail"
+                " FROM audit_events ORDER BY id DESC LIMIT ?",
+                (limit,),
+            ).fetchall()
+        else:
+            rows = self._conn.execute(
+                "SELECT id, ts, kind, tool, request_id, outcome, detail"
+                " FROM audit_events WHERE kind = ? ORDER BY id DESC LIMIT ?",
+                (kind, limit),
+            ).fetchall()
+        return [
+            {"id": r[0], "ts": r[1], "kind": r[2], "tool": r[3],
+             "request_id": r[4], "outcome": r[5], "detail": r[6]}
+            for r in rows
+        ]
+
+    def summary(self) -> dict:
+        by_kind = dict(
+            self._conn.execute(
+                "SELECT kind, COUNT(*) FROM audit_events GROUP BY kind"
+            ).fetchall()
+        )
+        by_outcome = dict(
+            self._conn.execute(
+                "SELECT outcome, COUNT(*) FROM audit_events"
+                " WHERE outcome IS NOT NULL GROUP BY outcome"
+            ).fetchall()
+        )
+        total = self._conn.execute("SELECT COUNT(*) FROM audit_events").fetchone()[0]
+        return {"total": total, "by_kind": by_kind, "by_outcome": by_outcome}

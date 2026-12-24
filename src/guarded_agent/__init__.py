@@ -1,5 +1,6 @@
 """Guarded agent execution: TripWire limits + human approval per tool call."""
 
+from .audit import AuditLog
 from .guarded import (
     ApprovalDenied,
     GuardedAgent,
@@ -8,6 +9,7 @@ from .guarded import (
     ScreeningBlocked,
     UnverifiedApproval,
 )
+from .policy import PolicyDecision, PolicyDenied, PolicyEngine, QuorumNotMet, Rule
 from .identity import (
     approve_signed,
     generate_keypair,
@@ -23,10 +25,16 @@ from .outbox import Outbox, current_execution_key
 
 __all__ = [
     "ApprovalDenied",
+    "AuditLog",
     "GuardedAgent",
     "GuardedExecution",
     "GuardedResult",
     "Outbox",
+    "PolicyDecision",
+    "PolicyDenied",
+    "PolicyEngine",
+    "QuorumNotMet",
+    "Rule",
     "ScreeningBlocked",
     "UnverifiedApproval",
     "approve_signed",

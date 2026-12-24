@@ -102,6 +102,51 @@ non-cooperating tool crashing after its side effect can still
 duplicate on retry (eval L10 capability finding); results must be
 JSON-serializable to replay.
 
+## Policy engine, console, sidecar, audit (Tier 2)
+
+**Policy** — rules evaluated after screening, before proposing:
+
+```python
+from guarded_agent import PolicyEngine, Rule
+
+engine = PolicyEngine([
+    Rule(name="allow-docs", action="allow", tool="write_file", path="docs/*"),
+    Rule(name="no-delete", action="deny", tool="delete_file"),
+    Rule(name="prod-needs-two", action="quorum", tool="delete_file", quorum=2),
+])
+agent = GuardedAgent(gate=gate, policy=engine)
+```
+
+First match wins; no match escalates to a human. `allow` executes with
+no human (signed by the policy key when configured; if a human
+signature is required but no policy key is set, allow falls back to
+the human flow). `quorum` needs that many *distinct* approvers —
+same responder twice raises `QuorumNotMet`. Deny raises `PolicyDenied`
+before any proposal exists.
+
+**Console** — approve from another process/terminal against the same
+DB, optionally signing:
+
+```bash
+guarded-agent console --db approvals.db --as alice@corp [--signing-key key.pem]
+# list | show <ref> | approve <ref> | reject <ref> <reason> | quit
+```
+
+**Sidecar** — stdlib HTTP service for non-Python clients (screening,
+proposals, decisions, verified payloads; tools never execute
+server-side):
+
+```bash
+GUARDED_AGENT_TOKEN=secret guarded-agent serve --db approvals.db \
+    --host 127.0.0.1 --port 8765 [--policy rules.json] [--approver-key key.pem]
+curl -X POST localhost:8765/v1/proposals -H "Authorization: Bearer secret" \
+     -d '{"tool":"write_file","action":{"path":"x.txt","content":"hi"}}'
+```
+
+**Audit trail** — one SQLite log across layers
+(`AuditLog("audit.db")`): screening, policy, proposal, decision,
+execution, run events with `summary()` counts for monitoring/alerting.
+
 ## Dependencies: sibling checkouts required
 
 This package depends on its two siblings by relative path
@@ -241,6 +286,13 @@ approved snapshot. Layers:
 - **Property tests** (`tests/test_properties.py`, Hypothesis): random
   gated sequences checked against the L2 oracle invariants with
   shrinking counterexamples.
+
+- **L13 policy + audit**: allow executes with zero human proposals;
+  deny blocks pre-proposal; quorum requires distinct approvers;
+  audit summary contains all six event kinds for a run.
+- **L14 sidecar**: health, bearer-auth 401, screening block at propose
+  time (403, no proposal), propose → approve (server-signed) →
+  verified payload round-trip, reject → verified conflict (409).
 
 Every check records a transcript in `report.json` (executed payloads,
 approval outcomes, execution result) so failures are debuggable without

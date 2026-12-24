@@ -124,6 +124,37 @@ the approved payload bytes. Eval L10 grades the cooperating path as
 regression and the non-cooperating path as a capability finding, so
 the boundary is measured rather than claimed.
 
+### Tier 2 additions: policy, console, sidecar, audit
+
+- **Policy engine** (`policy.py`): first-match rules over tool glob,
+  optional `path` glob and serialized-action substring, producing
+  `allow` / `deny` / `quorum(n)` / escalate. Evaluated after screening,
+  before proposing. Allow auto-approves in-process (signed by the
+  policy key when configured and verified against the policy public
+  key; if human-signature verification is configured without a policy
+  key, allow deliberately falls through to the human flow — a policy
+  must never silently bypass a signature requirement). Quorum creates
+  n sequential proposals and requires n *distinct* actors, each
+  signature-verified when configured; anything less is
+  `QuorumNotMet` and nothing executes.
+- **Console** (`console.py`): stdin/stdout over any gate DB —
+  list/show/approve/reject with index/prefix refs, pending list
+  auto-refresh after decisions, optional Ed25519 signing. Identity is
+  asserted by `--as` (demo-grade, like the gate CLI); the durable
+  artifact is the signed gate decision.
+- **Sidecar** (`serve.py`, stdlib `http.server` mirroring the proxy's
+  sidecar): screen/propose/status/approve/reject/verified over JSON
+  with optional bearer token. The server never executes tools — it
+  returns the verified payload for the client to run, which is the
+  trust boundary that makes it safe to expose beyond Python.
+  Screening at propose time is block-policy; policy rules from a JSON
+  file may deny or auto-allow (quorum escalates to humans here).
+- **Unified audit** (`audit.py`): one append-only SQLite log across
+  screening/policy/proposal/decision/execution/run, with
+  `summary()` counts — the production-monitoring hook (alert on
+  kinds/outcomes externally; the gate's transitions remain the
+  decision system of record).
+
 ### Why authorization happens *inside* `call_tool`
 
 TripWire's `call_tool` checks the tool budget, then computes a
@@ -347,6 +378,15 @@ oracle layer (5.2) pins both sides.
   median — i.e. the corpus is saturated for a real model and its next
   version needs adversarial paraphrase/obfuscation rows to regain
   headroom (the guide's saturation warning, measured).
+
+- **L13 — Policy + audit.** Allow with zero human proposals served;
+  deny pre-proposal (asserted against the gate's pending list);
+  quorum distinct-actor pass and same-actor fail; audit summary
+  contains all six event kinds for one run.
+- **L14 — Sidecar.** In-process HTTP server: health, bearer-auth 401,
+  screening block at propose time (403, no proposal created),
+  propose → server-signed approve → verified-payload round-trip with
+  payload equality, reject → verified conflict (409).
 
 ### 5.3 Graders: code-based only, deliberately
 

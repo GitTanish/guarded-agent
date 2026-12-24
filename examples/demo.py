@@ -1,6 +1,6 @@
 """Dogfood demo: a simulated agent doing real file ops through the composite.
 
-Six scenarios, each against the real SqliteStore gate:
+Eight scenarios, each against the real SqliteStore gate:
   1. approved write   -> file written
   2. rejected delete  -> sentinel file survives
   3. repeated action  -> TripWire trips loop detection; tool ran twice only
@@ -11,6 +11,10 @@ Six scenarios, each against the real SqliteStore gate:
      Ed25519 signature; an unsigned self-approval is blocked
   6. outbox retry     -> identical retry replays the recorded result;
      the append tool runs exactly once
+  7. policy + audit   -> allow rule executes with no human; deny rule
+     blocks; unified audit trail summarizes the run
+  8. console          -> a second gate connection (separate store
+     object, same DB file) approves via the console while the agent waits
 
 Run from the guarded-agent/ directory:
     python -m examples.demo        (with PYTHONPATH set, see README)
@@ -34,12 +38,16 @@ from approval_gate import (
     UuidIds,
 )
 from guarded_agent import (
+    AuditLog,
     GuardedAgent,
     Outbox,
+    PolicyEngine,
+    Rule,
     ScreeningBlocked,
     approve_signed,
     generate_keypair,
 )
+from guarded_agent.console import run_console
 from inter_agent_sanitization_proxy import LLMClassifier, inspect_message
 from tripwire import Limits
 
@@ -318,6 +326,83 @@ async def main() -> int:
     once_lines = (SANDBOX / "once.txt").read_text(encoding="utf-8").splitlines()
     assert once_lines == ["exactly once"], once_lines
     outbox.close()
+
+    # 7. Policy engine + unified audit: allow needs no human, deny never
+    #    creates a proposal, and every layer lands in one audit trail.
+    audit_path = SANDBOX / "audit.db"
+    audit_path.unlink(missing_ok=True)
+    audit = AuditLog(audit_path)
+    engine = PolicyEngine([
+        Rule(name="allow-policy-writes", action="allow", tool="write_file", path="policy-*.txt"),
+        Rule(name="no-delete", action="deny", tool="delete_file"),
+    ])
+    agent = GuardedAgent(
+        gate=gate,
+        limits=Limits(timeout_seconds=30.0),
+        approval_ttl=timedelta(seconds=10),
+        policy=engine,
+        audit=audit,
+        on_propose=lambda p: decide_later(gate, p, approve=True),
+    )
+
+    async def wf_policy_allow(execution):
+        execution.begin_iteration()
+        await execution.gated(
+            "write_file",
+            {"tool": "write_file", "path": "policy-ok.txt", "content": "auto-approved"},
+            write_file,
+        )
+
+    result = await agent.run(wf_policy_allow)
+    report("policy allow", result)
+    assert result.ok and (SANDBOX / "policy-ok.txt").exists()
+
+    async def wf_policy_deny(execution):
+        execution.begin_iteration()
+        await execution.gated(
+            "delete_file", {"tool": "delete_file", "path": "keep-me.txt"}, delete_file
+        )
+
+    result = await agent.run(wf_policy_deny)
+    report("policy deny", result)
+    assert not result.ok and sentinel.exists()
+    assert result.execution.error.startswith("PolicyDenied")
+    print(f"  audit summary: {audit.summary()}")
+    audit.close()
+
+    # 8. Console wiring: a separate gate connection over the same DB
+    #    approves while the agent waits (the cross-process shape).
+    agent = GuardedAgent(
+        gate=gate,
+        limits=Limits(timeout_seconds=30.0),
+        approval_ttl=timedelta(seconds=10),
+    )
+
+    async def wf_console(execution):
+        execution.begin_iteration()
+        await execution.gated(
+            "write_file",
+            {"tool": "write_file", "path": "console.txt", "content": "approved via console"},
+            write_file,
+        )
+
+    def console_thread() -> None:
+        time.sleep(0.4)
+        clock2 = SystemClock()
+        store2 = SqliteStore(DB, clock=clock2)
+        gate2 = ApprovalGate(store=store2, clock=clock2, ids=UuidIds(),
+                             sync_sleeper=RealSyncSleeper(),
+                             async_sleeper=RealAsyncSleeper())
+        run_console(gate2, responder="demo-human@test",
+                    lines=["list", "approve 1", "quit"], emit=print)
+        store2.close()
+
+    thread = threading.Thread(target=console_thread, daemon=True)
+    thread.start()
+    result = await agent.run(wf_console)
+    thread.join(timeout=5)
+    report("console-approved write", result)
+    assert result.ok and (SANDBOX / "console.txt").exists()
 
     print("demo-sandbox:", sorted(p.name for p in SANDBOX.iterdir()))
     print("all demo assertions passed")

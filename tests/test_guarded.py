@@ -22,7 +22,8 @@ from tripwire import Limits, Reason
 
 def make_agent(on_propose=None, *, ttl=timedelta(seconds=30), limits=None,
                screener=None, screen_policy="block", approver_public_key=None,
-               expected_responder=None, outbox=None):
+               expected_responder=None, outbox=None, policy=None,
+               policy_public_key=None, policy_private_key=None, audit=None):
     clock = ManualClock(1_000_000)
     gate = ApprovalGate(
         store=MemoryStore(clock=clock),
@@ -43,6 +44,10 @@ def make_agent(on_propose=None, *, ttl=timedelta(seconds=30), limits=None,
         approver_public_key=approver_public_key,
         expected_responder=expected_responder,
         outbox=outbox,
+        policy=policy,
+        policy_public_key=policy_public_key,
+        policy_private_key=policy_private_key,
+        audit=audit,
     )
     return agent, gate
 

@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "guarded-agent"
-version = "0.2.0"
+version = "0.3.0"
 description = "TripWire + Async Human Approval Gate: agent tool calls that are loop-bounded and human-approved before they run."
 readme = "README.md"
 requires-python = ">=3.11"
@@ -20,6 +20,9 @@ dependencies = [
 [project.urls]
 Homepage = "https://github.com/GitTanish/guarded-agent"
 Repository = "https://github.com/GitTanish/guarded-agent"
+
+[project.scripts]
+guarded-agent = "guarded_agent.__main__:main"
 
 [dependency-groups]
 dev = ["pytest>=8", "hypothesis>=6"]
