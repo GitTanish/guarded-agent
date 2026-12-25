@@ -143,6 +143,14 @@ curl -X POST localhost:8765/v1/proposals -H "Authorization: Bearer secret" \
      -d '{"tool":"write_file","action":{"path":"x.txt","content":"hi"}}'
 ```
 
+Auth is **role-split**: `GUARDED_AGENT_PROPOSER_TOKEN` covers
+screen/propose/status/verified; `GUARDED_AGENT_APPROVER_TOKEN` covers
+approve/reject. A proposer credential can never approve (self-approval
+closed at the transport). The legacy `GUARDED_AGENT_TOKEN` acts as both
+roles. Python (`guarded_agent.Client`) and Go (`go-client/`) SDKs mirror
+the propose → wait → verified loop and surface rejection reasons
+(`ApprovalRejected.reason` / `RejectedError.Reason`).
+
 **Audit trail** — one SQLite log across layers
 (`AuditLog("audit.db")`): screening, policy, proposal, decision,
 execution, run events with `summary()` counts for monitoring/alerting.

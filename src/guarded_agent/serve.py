@@ -17,8 +17,16 @@ locally. Screening is blocked-policy (threat/uninspected -> 403, no
 proposal), policy rules may deny or auto-allow (quorum rules escalate
 to humans at this layer), and approvals are signature-checked against
 the configured approver public key unless the server itself holds the
-approver private key and signs on the caller's behalf. Optional bearer
-auth via GUARDED_AGENT_TOKEN env / token= (demo-grade; bind localhost).
+approver private key and signs on the caller's behalf.
+
+Auth is role-split bearer tokens. *Proposer* calls (screen, propose,
+proposal status, verified) require the proposer token; *approver*
+calls (approve, reject, status, verified) require the approver token.
+A proposer credential can never approve, and an approver credential can
+never propose, so self-approval through the shared bearer is closed.
+Legacy mode: a single GUARDED_AGENT_TOKEN acts as both roles
+(backward compatible; demo-grade, bind localhost). When neither role
+is configured, requests are unauthenticated (local dev only).
 """
 
 from __future__ import annotations
@@ -77,6 +85,8 @@ class GuardedHTTPServer(ThreadingHTTPServer):
         approver_public_key: Ed25519PublicKey | None = None,
         expected_responder: str | None = None,
         token: str | None = None,
+        proposer_token: str | None = None,
+        approver_token: str | None = None,
         audit: AuditLog | None = None,
     ) -> None:
         super().__init__(address, _Handler)
@@ -87,6 +97,10 @@ class GuardedHTTPServer(ThreadingHTTPServer):
         self.approver_public_key = approver_public_key
         self.expected_responder = expected_responder
         self.token = token
+        # Role-split: distinct secrets per role. When only the legacy
+        # single token is set it serves as both roles (see _role_ok).
+        self.proposer_token = proposer_token
+        self.approver_token = approver_token
         self.audit = audit
 
 
@@ -110,11 +124,23 @@ class _Handler(BaseHTTPRequestHandler):
     def _error(self, status: HTTPStatus, message: str, **extra) -> None:
         self._send_json(status, {"error": message, **extra})
 
-    def _authorized(self) -> bool:
-        token = self.server.token
-        if not token:
+    def _role_ok(self, role: str) -> bool:
+        """Bearer check for one role ("proposer" | "approver").
+
+        Precedence: a configured role token is authoritative for that
+        role (the legacy token is not accepted for it); otherwise the
+        legacy single token; otherwise unauthenticated.
+        """
+        server = self.server
+        expected = getattr(server, f"{role}_token", None)
+        if expected is None:
+            expected = server.token
+        if not expected:
             return True
-        return self.headers.get("Authorization") == f"Bearer {token}"
+        return self.headers.get("Authorization") == f"Bearer {expected}"
+
+    def _authorized(self, role: str = "proposer") -> bool:
+        return self._role_ok(role)
 
     def _read_json(self) -> dict[str, Any] | None:
         length = int(self.headers.get("Content-Length") or 0)
@@ -151,7 +177,10 @@ class _Handler(BaseHTTPRequestHandler):
         if parts == ["v1", "health"]:
             self._send_json(HTTPStatus.OK, {"status": "ok"})
             return
-        if not self._authorized():
+        # GET routes serve both sides: status is readable by either role
+        # (rejection reasons flow to the proposer), verified payloads are
+        # fetchable by the proposer (to execute) and the approver (to check).
+        if not (self._authorized("proposer") or self._authorized("approver")):
             self._error(HTTPStatus.UNAUTHORIZED, "missing/invalid bearer token")
             return
         if len(parts) >= 3 and parts[:2] == ["v1", "proposals"]:
@@ -167,16 +196,29 @@ class _Handler(BaseHTTPRequestHandler):
 
     def do_POST(self) -> None:  # noqa: N802
         parts = [p for p in self.path.split("/") if p]
-        if not self._authorized():
-            self._error(HTTPStatus.UNAUTHORIZED, "missing/invalid bearer token")
-            return
         if parts == ["v1", "screen"]:
+            if not self._authorized("proposer"):
+                self._error(HTTPStatus.UNAUTHORIZED,
+                            "missing/invalid proposer token")
+                return
             self._post_screen()
         elif parts == ["v1", "proposals"]:
+            if not self._authorized("proposer"):
+                self._error(HTTPStatus.UNAUTHORIZED,
+                            "missing/invalid proposer token")
+                return
             self._post_proposal()
         elif len(parts) == 4 and parts[:2] == ["v1", "proposals"] and parts[3] == "approve":
+            if not self._authorized("approver"):
+                self._error(HTTPStatus.UNAUTHORIZED,
+                            "missing/invalid approver token")
+                return
             self._post_decision(parts[2], approve=True)
         elif len(parts) == 4 and parts[:2] == ["v1", "proposals"] and parts[3] == "reject":
+            if not self._authorized("approver"):
+                self._error(HTTPStatus.UNAUTHORIZED,
+                            "missing/invalid approver token")
+                return
             self._post_decision(parts[2], approve=False)
         else:
             self._error(HTTPStatus.NOT_FOUND, "unknown route")
@@ -447,12 +489,16 @@ def main(argv: list[str] | None = None) -> int:
                         sync_sleeper=RealSyncSleeper(),
                         async_sleeper=RealAsyncSleeper())
     audit = AuditLog(args.audit_db) if args.audit_db else None
+    proposer_token = os.environ.get("GUARDED_AGENT_PROPOSER_TOKEN")
+    approver_token = os.environ.get("GUARDED_AGENT_APPROVER_TOKEN")
     server = make_server(
         (args.host, args.port), gate,
         classifier=_classifier_from_env(), policy=policy,
         approver_private_key=private_key, approver_public_key=public_key,
         expected_responder=args.expected_responder,
-        token=os.environ.get("GUARDED_AGENT_TOKEN"), audit=audit,
+        token=os.environ.get("GUARDED_AGENT_TOKEN"),
+        proposer_token=proposer_token, approver_token=approver_token,
+        audit=audit,
     )
     print(f"guarded-agent serve on http://{args.host}:{args.port} (Ctrl+C to stop)")
     try:

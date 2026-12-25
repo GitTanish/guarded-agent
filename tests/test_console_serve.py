@@ -84,6 +84,115 @@ def _http(port, method, path, body=None, token=None):
         return exc.code, json.loads(exc.read().decode())
 
 
+def test_sidecar_role_split_tokens():
+    # Proposer token can never approve; approver token can never propose.
+    _agent, gate = make_agent()
+    private, _public = generate_keypair()
+    classifier = LLMClassifier(_StubProvider(), timeout_seconds=5.0)
+    server = make_server(("127.0.0.1", 0), gate, classifier=classifier,
+                         approver_private_key=private,
+                         proposer_token="prop-token",
+                         approver_token="appr-token")
+    port = server.server_address[1]
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    try:
+        # proposer flow works
+        status, body = _http(port, "POST", "/v1/proposals", {
+            "tool": "write_file", "action": {"tool": "write_file", "content": "hi"},
+        }, token="prop-token")
+        assert status == 201, body
+        request_id = body["request_id"]
+
+        # proposer credential cannot approve (self-approval closed)
+        status, _body = _http(port, "POST",
+                              f"/v1/proposals/{request_id}/approve",
+                              {"responder": "mallory@evil"}, token="prop-token")
+        assert status == 401
+
+        # approver credential can decide
+        status, body = _http(port, "POST", f"/v1/proposals/{request_id}/approve",
+                             {"responder": "alice@corp"}, token="appr-token")
+        assert status == 200 and body["status"] == "approved", body
+
+        # approver credential cannot propose
+        status, _body = _http(port, "POST", "/v1/proposals", {
+            "tool": "write_file", "action": {"tool": "write_file", "content": "x"},
+        }, token="appr-token")
+        assert status == 401
+
+        # verified payload fetchable by proposer (execution side)
+        status, body = _http(port, "GET", f"/v1/proposals/{request_id}/verified",
+                             token="prop-token")
+        assert status == 200 and body["action"]["content"] == "hi", body
+
+        # no token at all: rejected
+        status, _body = _http(port, "POST", "/v1/proposals", {
+            "tool": "write_file", "action": {"tool": "write_file", "content": "x"},
+        })
+        assert status == 401
+    finally:
+        server.shutdown()
+        server.server_close()
+        thread.join(timeout=5)
+
+
+def test_python_client_end_to_end():
+    from guarded_agent import Client
+
+    _agent, gate = make_agent()
+    private, _public = generate_keypair()
+    classifier = LLMClassifier(_StubProvider(), timeout_seconds=5.0)
+    server = make_server(("127.0.0.1", 0), gate, classifier=classifier,
+                         approver_private_key=private,
+                         proposer_token="prop-token",
+                         approver_token="appr-token")
+    port = server.server_address[1]
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    try:
+        client = Client(f"http://127.0.0.1:{port}",
+                        proposer_token="prop-token",
+                        approver_token="appr-token")
+        assert client.health() is True
+
+        # Rejection reason surfaces (fr-test fix).
+        proposal = client.propose(
+            "write_file", {"tool": "write_file", "content": "hi"},
+            summary="client write")
+        client.reject(proposal.request_id, "alice@corp",
+                      "duplicate write - already applied")
+        from guarded_agent import ApprovalRejected
+        try:
+            client.wait_verified(proposal.request_id, timeout=10)
+            raise AssertionError("expected ApprovalRejected")
+        except ApprovalRejected as exc:
+            assert exc.status == "rejected"
+            assert "duplicate write" in exc.reason
+
+        # Approval path returns the verified payload.
+        proposal2 = client.propose(
+            "write_file", {"tool": "write_file", "content": "ok"})
+        client.approve(proposal2.request_id, "alice@corp")
+        verified = client.wait_verified(proposal2.request_id, timeout=10)
+        assert verified.action["content"] == "ok"
+
+        # Wrong-role token is rejected by the server (401 -> ClientHTTPError).
+        from guarded_agent import ClientHTTPError
+        bad = Client(f"http://127.0.0.1:{port}",
+                     proposer_token="appr-token",
+                     approver_token="prop-token")
+        try:
+            bad.propose("write_file", {"tool": "write_file", "content": "x"})
+            raise AssertionError("expected ClientHTTPError")
+        except ClientHTTPError as exc:
+            assert exc.status == 401
+    finally:
+        server.shutdown()
+        server.server_close()
+        thread.join(timeout=5)
+
+
 def test_sidecar_full_flow_with_token_and_signing():
     _agent, gate = make_agent()
     private, _public = generate_keypair()
