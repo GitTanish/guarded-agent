@@ -194,7 +194,9 @@ agent is stopped after two executions.
 
 Design rationale for the composite and the eval methodology are in
 [`write.md`](write.md); the real-LLM eval (L7) operator reference is
-[`docs/real-llm-eval.md`](docs/real-llm-eval.md).
+[`docs/real-llm-eval.md`](docs/real-llm-eval.md); the eval-design
+doc — principles, components × dimensions, named phases, grading
+rules, layer map — is [`docs/evals.md`](docs/evals.md).
 
 `evals/eval_guarded.py` is a black-box eval over the public API (unit
 tests cover the happy paths; this covers the failure space). Run it:
