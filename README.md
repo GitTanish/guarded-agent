@@ -192,6 +192,11 @@ agent is stopped after two executions.
 
 ## Eval
 
+![Adversarial phase measurements](evals/dashboard-phases.svg)
+
+Regenerate with `uv run python evals/viz.py` (writes
+`evals/dashboard.html` + SVG fragments from the committed reports).
+
 Design rationale for the composite and the eval methodology are in
 [`write.md`](write.md); the real-LLM eval (L7) operator reference is
 [`docs/real-llm-eval.md`](docs/real-llm-eval.md); the eval-design
