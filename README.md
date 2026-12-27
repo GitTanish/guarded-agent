@@ -302,6 +302,19 @@ approved snapshot. Layers:
   time (403, no proposal), propose → approve (server-signed) →
   verified payload round-trip, reject → verified conflict (409).
 
+- **Adversarial frontier** (`evals/eval_adversarial.py`): decomposed
+  into named phases — each phase is one component, one dimension, one
+  invariant, one metric — with a per-component scorecard. Layers:
+  adaptive screening corpus (harder rows than the benchmark: indirect
+  injection, quoted-instruction traps, euphemistic exfiltration;
+  real-LLM 12/13, the miss is a quoted-injection false positive, kept
+  visible); **kill-timing fuzz** (8 trials, cooperating effect exactly
+  once across random kill points); **cross-process contention** (6
+  racers on one execution key, exactly one executes — found and fixed
+  a check-then-act race in the outbox via atomic leased claims);
+  **human-behavior matrix** (rubber-stamp runs in unsigned mode by
+  design, signature-blind approver refused when pubkey configured,
+  deny policy stops a fatigued approver pre-proposal).
 - **Rigorous E2E** (`evals/e2e_rigorous.py`; see
   [`docs/e2e-testing.md`](docs/e2e-testing.md)): real subprocesses for
   serve + console, real LLM screening, policy file via CLI, signed

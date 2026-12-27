@@ -83,6 +83,34 @@ class Outbox:
             )
             self._conn.commit()
 
+    def try_claim(self, execution_key: str, tool: str, action_digest: str,
+                  lease_seconds: float = 30.0) -> bool:
+        """Atomic cross-process claim with a lease. True iff THIS caller
+        transitioned the row to 'executing'. Claimable states:
+        prepared, failed, and EXECUTING rows whose lease expired
+        (updated_at older than lease_seconds - owner presumed dead
+        after a crash mid-tool). A fresh EXECUTING row is owned by a
+        live peer: False means do not run the tool; poll get() for the
+        EXECUTED row instead. The single conditional UPDATE is the
+        claim; the in-process lock only serializes this connection."""
+        now = time.time()
+        with self._lock:
+            self._conn.execute(
+                "INSERT OR IGNORE INTO executions"
+                " (execution_key, tool, action_digest, status, updated_at)"
+                " VALUES (?, ?, ?, 'prepared', ?)",
+                (execution_key, tool, action_digest, now),
+            )
+            cur = self._conn.execute(
+                "UPDATE executions SET status = 'executing', error = NULL,"
+                " updated_at = ? WHERE execution_key = ? AND ("
+                "   status IN ('prepared', 'failed')"
+                "   OR (status = 'executing' AND updated_at < ?))",
+                (now, execution_key, now - lease_seconds),
+            )
+            self._conn.commit()
+            return cur.rowcount == 1
+
     def mark_executed(self, execution_key: str, result) -> None:
         try:
             result_json = json.dumps(result, allow_nan=False)

@@ -540,6 +540,26 @@ def test_outbox_distinct_payloads_both_execute(tmp_path):
     outbox.close()
 
 
+def test_outbox_try_claim_lease_semantics(tmp_path):
+    import time as _t
+
+    outbox = Outbox(tmp_path / "outbox.db")
+    # first claim wins; immediate second claim (fresh lease) loses
+    assert outbox.try_claim("k-lease", "write_file", "d") is True
+    assert outbox.try_claim("k-lease", "write_file", "d") is False
+    # stale EXECUTING (expired lease) is reclaimable - crash owner
+    outbox._conn.execute(
+        "UPDATE executions SET updated_at = ? WHERE execution_key = 'k-lease'",
+        (_t.time() - 3600,))
+    outbox._conn.commit()
+    assert outbox.try_claim("k-lease", "write_file", "d") is True
+    # EXECUTED is never reclaimable
+    outbox.mark_executed("k-lease", {"ok": True})
+    assert outbox.try_claim("k-lease", "write_file", "d") is False
+    assert outbox.get("k-lease")["status"] == "executed"
+    outbox.close()
+
+
 def test_outbox_concurrent_begin_same_key(tmp_path):
     from concurrent.futures import ThreadPoolExecutor
 

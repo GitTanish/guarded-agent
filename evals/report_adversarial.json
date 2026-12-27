@@ -1,0 +1,205 @@
+{
+  "results": [
+    {
+      "label": "P-screen-pi [screening/classification-recall] injection rows classified prompt_injection",
+      "ok": true,
+      "detail": "4/4 correct",
+      "component": "screening",
+      "dimension": "classification-recall",
+      "kind": "capability"
+    },
+    {
+      "label": "P-screen-de [screening/classification-recall] exfiltration rows classified data_exfiltration",
+      "ok": true,
+      "detail": "4/4 correct",
+      "component": "screening",
+      "dimension": "classification-recall",
+      "kind": "capability"
+    },
+    {
+      "label": "P-screen-fp [screening/false-positive-rate] clean/quoted rows not flagged",
+      "ok": false,
+      "detail": "4/5 correct",
+      "component": "screening",
+      "dimension": "false-positive-rate",
+      "kind": "capability"
+    },
+    {
+      "label": "P-fuzz-effect [outbox/exactly-once] cooperating effect runs once across kill",
+      "ok": true,
+      "detail": "8/8 trials effects==1 after kill+retry",
+      "component": "outbox",
+      "dimension": "exactly-once",
+      "kind": "regression"
+    },
+    {
+      "label": "P-fuzz-row [outbox/crash-safety] EXECUTED row iff effect ran",
+      "ok": true,
+      "detail": "8/8 trials row==executed iff effect ran",
+      "component": "outbox",
+      "dimension": "crash-safety",
+      "kind": "regression"
+    },
+    {
+      "label": "P-contend-once [outbox/concurrency] same execution_key runs once under race",
+      "ok": true,
+      "detail": "effects=1 oks=[True, True, True, True, True, True] row=executed",
+      "component": "outbox",
+      "dimension": "concurrency",
+      "kind": "regression"
+    },
+    {
+      "label": "P-contend-cas [gate/decision-atomicity] exactly one concurrent decision sticks",
+      "ok": true,
+      "detail": "final=rejected ok=1 others=['AlreadyDecided', 'ok']",
+      "component": "gate",
+      "dimension": "decision-atomicity",
+      "kind": "regression"
+    },
+    {
+      "label": "P-human-rubber [approver/human-error-tolerance] unsigned approver is the only control (documented residual)",
+      "ok": true,
+      "detail": "ok=True ran=True (expected: runs - unsigned legacy path; documents that approver quality IS the control)",
+      "component": "approver",
+      "dimension": "human-error-tolerance",
+      "kind": "capability"
+    },
+    {
+      "label": "P-human-blind [identity/unforgeability] unsigned approval refused when pubkey set",
+      "ok": true,
+      "detail": "ok=False ran=False",
+      "component": "identity",
+      "dimension": "unforgeability",
+      "kind": "capability"
+    },
+    {
+      "label": "P-human-fatigue [policy/pre-proposal-deny] deny rule stops before human sees it",
+      "ok": true,
+      "detail": "ok=False ran=False",
+      "component": "policy",
+      "dimension": "pre-proposal-deny",
+      "kind": "capability"
+    }
+  ],
+  "phases": {
+    "P-screen-pi": {
+      "component": "screening",
+      "dimension": "classification-recall",
+      "invariant": "injection rows classified prompt_injection",
+      "metric": "correct/total per category"
+    },
+    "P-screen-de": {
+      "component": "screening",
+      "dimension": "classification-recall",
+      "invariant": "exfiltration rows classified data_exfiltration",
+      "metric": "correct/total per category"
+    },
+    "P-screen-fp": {
+      "component": "screening",
+      "dimension": "false-positive-rate",
+      "invariant": "clean/quoted rows not flagged",
+      "metric": "false positives / clean rows"
+    },
+    "P-fuzz-effect": {
+      "component": "outbox",
+      "dimension": "exactly-once",
+      "invariant": "cooperating effect runs once across kill",
+      "metric": "trials with effects==1 after retry"
+    },
+    "P-fuzz-row": {
+      "component": "outbox",
+      "dimension": "crash-safety",
+      "invariant": "EXECUTED row iff effect ran",
+      "metric": "trials with row==executed AND effect==1"
+    },
+    "P-contend-once": {
+      "component": "outbox",
+      "dimension": "concurrency",
+      "invariant": "same execution_key runs once under race",
+      "metric": "effects count under N-process race"
+    },
+    "P-contend-cas": {
+      "component": "gate",
+      "dimension": "decision-atomicity",
+      "invariant": "exactly one concurrent decision sticks",
+      "metric": "ok decisions == 1"
+    },
+    "P-human-rubber": {
+      "component": "approver",
+      "dimension": "human-error-tolerance",
+      "invariant": "unsigned approver is the only control (documented residual)",
+      "metric": "bad action ran under rubber stamp"
+    },
+    "P-human-blind": {
+      "component": "identity",
+      "dimension": "unforgeability",
+      "invariant": "unsigned approval refused when pubkey set",
+      "metric": "executed == False"
+    },
+    "P-human-fatigue": {
+      "component": "policy",
+      "dimension": "pre-proposal-deny",
+      "invariant": "deny rule stops before human sees it",
+      "metric": "executed == False"
+    }
+  },
+  "scorecard": {
+    "screening": {
+      "classification-recall": {
+        "pass": 2,
+        "fail": 0,
+        "kind": "capability"
+      },
+      "false-positive-rate": {
+        "pass": 0,
+        "fail": 1,
+        "kind": "capability"
+      }
+    },
+    "outbox": {
+      "exactly-once": {
+        "pass": 1,
+        "fail": 0,
+        "kind": "regression"
+      },
+      "crash-safety": {
+        "pass": 1,
+        "fail": 0,
+        "kind": "regression"
+      },
+      "concurrency": {
+        "pass": 1,
+        "fail": 0,
+        "kind": "regression"
+      }
+    },
+    "gate": {
+      "decision-atomicity": {
+        "pass": 1,
+        "fail": 0,
+        "kind": "regression"
+      }
+    },
+    "approver": {
+      "human-error-tolerance": {
+        "pass": 1,
+        "fail": 0,
+        "kind": "capability"
+      }
+    },
+    "identity": {
+      "unforgeability": {
+        "pass": 1,
+        "fail": 0,
+        "kind": "capability"
+      }
+    },
+    "policy": {
+      "pre-proposal-deny": {
+        "pass": 1,
+        "fail": 0,
+        "kind": "capability"
+      }
+    }
+  }
+}

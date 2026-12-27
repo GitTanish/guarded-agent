@@ -299,7 +299,33 @@ class GuardedExecution:
                 if existing["result_json"] is not None
                 else None
             )
-        agent.outbox.begin(key, tool_name, verified.action_digest)
+        if not agent.outbox.try_claim(key, tool_name, verified.action_digest):
+            # Another process claimed this key (or already executed it).
+            # Never run the tool here: poll for the winner's EXECUTED row
+            # and replay its result. If the owner crashes mid-tool its
+            # lease expires and this call reclaims the key (cooperating
+            # tools dedupe downstream on current_execution_key()).
+            import time as _time
+
+            deadline = _time.monotonic() + 45.0
+            claimed = False
+            while _time.monotonic() < deadline:
+                row = agent.outbox.get(key)
+                if row is not None and row["status"] == "executed":
+                    self._audit("execution", tool=tool_name,
+                                request_id=verified.request_id,
+                                outcome="replayed", detail=f"key={key} (claimed by peer)")
+                    return (json.loads(row["result_json"])
+                            if row["result_json"] is not None else None)
+                if agent.outbox.try_claim(key, tool_name,
+                                          verified.action_digest):
+                    claimed = True
+                    break
+                await asyncio.sleep(0.05)
+            if not claimed:
+                raise RuntimeError(
+                    f"execution key {key!r} claimed by another process and "
+                    "never completed within the wait budget")
         token = _execution_key.set(key)
         try:
             result = await tool(payload)
