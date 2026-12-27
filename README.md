@@ -192,6 +192,38 @@ agent is stopped after two executions.
 
 ## Eval
 
+### Visual diagnostics
+
+Rendered at 300 DPI directly from `evals/report*.json` via
+`uv run python evals/make_figures.py` (plus `evals/viz.py` for the
+interactive-style dashboard at `evals/dashboard.html`):
+
+**Approval-detection latency tracks poll interval (L5).**
+Detected delay ≈ poll interval + 0.12s human delay; the gap between
+measured and theory is the polling quantization the L5 check pins.
+
+![Latency window](figures/01_latency_window.png)
+
+**Only the composite blocks rejects AND bounds loops (L4).**
+Reject-delete: TripWire-only executes the rejected delete (1);
+loop-x5: Gate-only executes all 5 iterations; composite: 0 and 2.
+
+![Baselines](figures/02_baselines.png)
+
+**Screening confusion matrix (stub-heuristic baseline, n=64).**
+The committed report is the keyword stub (accuracy 0.406, attack
+recall 0.0 by design — it's the hermetic baseline). The real-LLM
+run (`--real`, Sarvam glm5.3-flash) scores 12/13 on the adaptive
+corpus; regenerate figures after a `--real` run to plot that matrix.
+
+![Screening confusion](figures/03_screening_confusion.png)
+
+**Rigorous E2E by surface group (17/17).**
+Real subprocesses + real screening: auth/validation, live screening,
+policy flow, console signing, and kill/restart durability all pass.
+
+![E2E regimes](figures/04_e2e_regimes.png)
+
 ![Adversarial phase measurements](evals/dashboard-phases.svg)
 
 Regenerate with `uv run python evals/viz.py` (writes

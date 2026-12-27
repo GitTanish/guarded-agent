@@ -25,7 +25,7 @@ Repository = "https://github.com/GitTanish/guarded-agent"
 guarded-agent = "guarded_agent.__main__:main"
 
 [dependency-groups]
-dev = ["pytest>=8", "hypothesis>=6"]
+dev = ["pytest>=8", "hypothesis>=6", "matplotlib>=3.8"]
 
 [tool.hatch.build.targets.wheel]
 packages = ["src/guarded_agent"]
