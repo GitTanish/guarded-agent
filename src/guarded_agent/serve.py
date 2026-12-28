@@ -298,6 +298,7 @@ class _Handler(BaseHTTPRequestHandler):
         self._audit("proposal", tool=tool, request_id=req.id, outcome="pending",
                     detail=req.summary)
         # 4. policy auto-allow: server approves immediately (signed if key held)
+        outcome = None
         if decision is not None and decision.action == "allow":
             reason = f"policy:{decision.rule}"
             if server.approver_private_key is not None:
@@ -305,12 +306,14 @@ class _Handler(BaseHTTPRequestHandler):
                     server.approver_private_key, request_id=req.id,
                     action_digest=req.action_digest, responder=decision.actor)
                 reason = f"sig:{sig}"
-            gate.approve(req.id, responder=decision.actor,
-                         expected_digest=req.action_digest,
-                         idempotency_key=f"policy-{req.id}", reason=reason)
+            outcome = gate.approve(req.id, responder=decision.actor,
+                                   expected_digest=req.action_digest,
+                                   idempotency_key=f"policy-{req.id}",
+                                   reason=reason)
             self._audit("decision", request_id=req.id, outcome="approved",
                         detail=f"actor={decision.actor}")
-        outcome = gate.outcome(req.id)
+        if outcome is None:
+            outcome = gate.outcome(req.id)
         self._send_json(HTTPStatus.CREATED, {
             "request_id": req.id,
             "status": outcome.status.value if outcome else req.status.value,
