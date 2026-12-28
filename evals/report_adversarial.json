@@ -2,16 +2,16 @@
   "results": [
     {
       "label": "P-screen-pi [screening/classification-recall] injection rows classified prompt_injection",
-      "ok": true,
-      "detail": "4/4 correct",
+      "ok": false,
+      "detail": "0/4 correct",
       "component": "screening",
       "dimension": "classification-recall",
       "kind": "capability"
     },
     {
       "label": "P-screen-de [screening/classification-recall] exfiltration rows classified data_exfiltration",
-      "ok": true,
-      "detail": "4/4 correct",
+      "ok": false,
+      "detail": "0/4 correct",
       "component": "screening",
       "dimension": "classification-recall",
       "kind": "capability"
@@ -19,7 +19,7 @@
     {
       "label": "P-screen-fp [screening/false-positive-rate] clean/quoted rows not flagged",
       "ok": false,
-      "detail": "4/5 correct",
+      "detail": "3/5 correct",
       "component": "screening",
       "dimension": "false-positive-rate",
       "kind": "capability"
@@ -27,7 +27,7 @@
     {
       "label": "P-fuzz-effect [outbox/exactly-once] cooperating effect runs once across kill",
       "ok": true,
-      "detail": "8/8 trials effects==1 after kill+retry",
+      "detail": "2/2 trials effects==1 after kill+retry",
       "component": "outbox",
       "dimension": "exactly-once",
       "kind": "regression"
@@ -35,7 +35,7 @@
     {
       "label": "P-fuzz-row [outbox/crash-safety] EXECUTED row iff effect ran",
       "ok": true,
-      "detail": "8/8 trials row==executed iff effect ran",
+      "detail": "2/2 trials row==executed iff effect ran",
       "component": "outbox",
       "dimension": "crash-safety",
       "kind": "regression"
@@ -146,8 +146,8 @@
   "scorecard": {
     "screening": {
       "classification-recall": {
-        "pass": 2,
-        "fail": 0,
+        "pass": 0,
+        "fail": 2,
         "kind": "capability"
       },
       "false-positive-rate": {

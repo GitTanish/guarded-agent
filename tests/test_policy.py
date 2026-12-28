@@ -6,6 +6,7 @@ import asyncio
 
 from guarded_agent import AuditLog, PolicyEngine, Rule, generate_keypair
 from test_guarded import approve, make_agent
+from tripwire import Limits
 
 
 def _run(agent, workflow):
@@ -89,7 +90,10 @@ def test_quorum_requires_distinct_approvers():
                      expected_digest=p.request.action_digest,
                      idempotency_key=f"q-{p.request.id}-{responder}")
 
-    agent, gate = make_agent(on_propose, policy=engine)
+    # quorum=2 needs 2*ttl < timeout: default ttl=30s, timeout=60s is
+    # exactly at the boundary, so give this test a larger budget.
+    agent, gate = make_agent(on_propose, policy=engine,
+                             limits=Limits(timeout_seconds=300.0))
     seen = []
 
     async def tool(payload):
@@ -114,7 +118,8 @@ def test_quorum_same_responder_twice_fails():
                      expected_digest=p.request.action_digest,
                      idempotency_key=f"q-{p.request.id}")
 
-    agent, gate = make_agent(on_propose, policy=engine)
+    agent, gate = make_agent(on_propose, policy=engine,
+                             limits=Limits(timeout_seconds=300.0))
     seen = []
 
     async def tool(payload):
@@ -127,6 +132,23 @@ def test_quorum_same_responder_twice_fails():
     result = _run(agent, workflow)
     assert seen == [] and not result.ok
     assert result.execution.error.startswith("QuorumNotMet")
+
+
+def test_quorum_budget_invariant_rejected_at_run():
+    # quorum=3 with ttl=30s needs 90s < timeout; default 60s timeout
+    # must refuse to run rather than cancel the 3rd approver mid-flight.
+    import pytest
+
+    engine = PolicyEngine([
+        Rule(name="needs-three", action="quorum", tool="delete_file", quorum=3),
+    ])
+    agent, _gate = make_agent(lambda p: None, policy=engine)
+
+    async def workflow(execution):
+        execution.begin_iteration()
+
+    with pytest.raises(ValueError, match="quorum rule"):
+        _run(agent, workflow)
 
 
 def test_policy_allow_falls_back_to_human_when_signature_required():

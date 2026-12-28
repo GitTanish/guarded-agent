@@ -137,10 +137,14 @@ proposals, decisions, verified payloads; tools never execute
 server-side):
 
 ```bash
-GUARDED_AGENT_TOKEN=secret guarded-agent serve --db approvals.db \
+# Role-split (recommended): proposer and approver are distinct credentials.
+GUARDED_AGENT_PROPOSER_TOKEN=prop-secret GUARDED_AGENT_APPROVER_TOKEN=appr-secret \
+  guarded-agent serve --db approvals.db \
     --host 127.0.0.1 --port 8765 [--policy rules.json] [--approver-key key.pem]
-curl -X POST localhost:8765/v1/proposals -H "Authorization: Bearer secret" \
+curl -X POST localhost:8765/v1/proposals -H "Authorization: Bearer prop-secret" \
      -d '{"tool":"write_file","action":{"path":"x.txt","content":"hi"}}'
+# Legacy single-token mode (GUARDED_AGENT_TOKEN=secret acts as both roles)
+# still works but re-opens self-approval at the transport layer.
 ```
 
 Auth is **role-split**: `GUARDED_AGENT_PROPOSER_TOKEN` covers
@@ -157,9 +161,9 @@ execution, run events with `summary()` counts for monitoring/alerting.
 
 ## Dependencies: sibling checkouts required
 
-This package depends on its two siblings by relative path
+This package depends on its three siblings by relative path
 (`[tool.uv.sources]` in `pyproject.toml`). For a standalone clone,
-check all three out side by side with these exact folder names:
+check all four out side by side with these exact folder names:
 
 ```bash
 git clone https://github.com/GitTanish/TripWire
@@ -181,7 +185,7 @@ uv run pytest
 Without installing (both siblings expose `src/` layouts):
 
 ```powershell
-$env:PYTHONPATH = "src;../TripWire/src;../Async Human Approval Gate/src"
+$env:PYTHONPATH = "src;../TripWire/src;../Async Human Approval Gate/src;../Inter-Agent Sanitization Proxy/src"
 python -m examples.demo
 python -m pytest
 ```

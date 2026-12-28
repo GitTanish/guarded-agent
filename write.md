@@ -444,7 +444,8 @@ signed/outbox paths are regression-graded, crashes are real process
 kills, and screening quality is a measured capability metric with a
 stub-vs-real contrast — though the corpus itself now needs harder
 rows, and cross-process *contention* (many agents, one store) remains
-unevaluated at this layer. Two further upgrades followed: metamorphic
+previously unevaluated at this layer (now covered by the adversarial
+harness: `P-contend-once`, 6 racers; E2E 20 parallel clients). Two further upgrades followed: metamorphic
 obfuscation variants (real-model attack recall stays 1.00 under
 zero-width/homoglyph/base64/JSON-nesting transforms, but clean-text
 false positives rise to 14% — obfuscation costs this model precision,
@@ -466,14 +467,15 @@ the product.
 
 ```bash
 uv run python -m examples.demo          # dogfood: real file ops through the composite
-uv run pytest -q                        # 7 unit tests (fast, fake clock)
+uv run pytest -q                        # 36 unit tests (fast, fake clock)
 uv run python evals/eval_guarded.py     # full deterministic eval (~20 s; writes evals/report.json)
 uv run python evals/eval_llm.py         # L7 real-LLM eval (needs a key; writes evals/report_llm.json)
                                       # operator reference: docs/real-llm-eval.md
 ```
 
-Expected eval summary: `regression: 15 passed, 0 failed; capability:
-1/3 passed`, exit code 0.
+Expected eval summary: `regression: 39 passed, 0 failed; capability:
+1/4 passed` (L1–L14 plus adversarial phases; see `docs/evals.md`),
+exit code 0.
 
 ## 7. Extending
 

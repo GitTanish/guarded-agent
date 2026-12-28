@@ -273,7 +273,9 @@ class _Handler(BaseHTTPRequestHandler):
                                 {"error": "screening blocked",
                                  "inspection": _dump(inspection)})
                 return
-        # 2. policy (allow/deny; quorum escalates to humans here)
+        # 2. policy (allow/deny; quorum escalates to a single human here -
+        #    the sidecar does NOT enforce multi-approver quorum; use the
+        #    library GuardedAgent._quorum path for enforced n-of-m)
         decision = (
             server.policy.decide(tool, action) if server.policy is not None else None
         )

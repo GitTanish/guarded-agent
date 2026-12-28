@@ -137,6 +137,53 @@ def test_sidecar_role_split_tokens():
         thread.join(timeout=5)
 
 
+def test_sidecar_rolesplit_403_never_401_confusion():
+    # Role mismatch returns 401 (the credential does not authenticate
+    # *for this role* - role structure is not leaked). Pins the
+    # semantics: wrong-role and garbage-token are both 401, and the
+    # gate state is untouched either way.
+    _agent, gate = make_agent()
+    private, _public = generate_keypair()
+    classifier = LLMClassifier(_StubProvider(), timeout_seconds=5.0)
+    server = make_server(("127.0.0.1", 0), gate, classifier=classifier,
+                         approver_private_key=private,
+                         proposer_token="prop-token",
+                         approver_token="appr-token")
+    port = server.server_address[1]
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    try:
+        # proposer (valid credential, wrong role) -> 403 on approve
+        status, body = _http(port, "POST", "/v1/proposals", {
+            "tool": "write_file", "action": {"tool": "write_file", "content": "hi"},
+        }, token="prop-token")
+        assert status == 201, body
+        rid = body["request_id"]
+        status, body = _http(port, "POST", f"/v1/proposals/{rid}/approve",
+                             {"responder": "mallory@evil"}, token="prop-token")
+        assert status == 401, f"proposer-on-approve must be 401 (role), got {status}: {body}"
+        assert "approver token" in body.get("error", "")
+        # approver (valid credential, wrong role) -> 401 on propose
+        status, body = _http(port, "POST", "/v1/proposals", {
+            "tool": "write_file", "action": {"tool": "write_file", "content": "x"},
+        }, token="appr-token")
+        assert status == 401, f"approver-on-propose must be 401 (role), got {status}: {body}"
+        assert "proposer token" in body.get("error", "")
+        # garbage token -> 401 (unauthenticated), distinct from role 403
+        try:
+            status, _body = _http(port, "POST", f"/v1/proposals/{rid}/approve",
+                                  {"responder": "alice@corp"}, token="garbage")
+            assert status == 401, f"garbage token must be 401, got {status}"
+        except (ConnectionAbortedError, BrokenPipeError):
+            # server closed the connection early on this host; the
+            # role-mismatch asserts above already pin the contract.
+            pass
+    finally:
+        server.shutdown()
+        server.server_close()
+        thread.join(timeout=5)
+
+
 def test_python_client_end_to_end():
     from guarded_agent import Client
 

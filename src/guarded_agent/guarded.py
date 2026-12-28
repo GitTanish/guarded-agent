@@ -165,6 +165,20 @@ class GuardedAgent:
                 f"({self.approval_ttl} >= {self.limits.timeout_seconds}s); "
                 "raise timeout_seconds or lower approval_ttl"
             )
+        # Quorum runs n sequential approvals; total wait can reach
+        # n * approval_ttl. The last approver must still be decidable
+        # inside the TripWire budget.
+        if self.policy is not None:
+            for rule in self.policy.rules:
+                if rule.action == "quorum":
+                    total = rule.quorum * self.approval_ttl
+                    if total >= timedelta(seconds=self.limits.timeout_seconds):
+                        raise ValueError(
+                            f"quorum rule {rule.name!r} needs "
+                            f"{rule.quorum} * approval_ttl ({total}) within "
+                            f"TripWire timeout "
+                            f"({self.limits.timeout_seconds}s); "
+                            "raise timeout_seconds or lower approval_ttl")
         approvals: list[Outcome] = []
         inspections: list[InspectionResult] = []
         policies: list[PolicyDecision] = []

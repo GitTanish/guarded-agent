@@ -848,11 +848,42 @@ async def layer9() -> None:
           and r.execution.error.startswith("UnverifiedApproval"),
           f"error={r.execution.error}", transcript=make_transcript(r, executed))
 
+    # 2b. same-responder unsigned: responder matches, signature missing -
+    # exercises the signature branch itself, not the identity pre-check
+    def same_responder_unsigned(gate, p):
+        gate.approve(p.request.id, responder="alice@corp",
+                     expected_digest=p.request.action_digest,
+                     idempotency_key=f"unsigned-{p.request.id}")
+    agent, _, executed, tool = make_fake_agent(
+        same_responder_unsigned, approver_public_key=public,
+        expected_responder="alice@corp")
+    r = await agent.run(lambda e: wf(e, tool))
+    check("L9 same-responder unsigned approval blocked (signature branch)",
+          executed == [] and statuses(r) == ["approved"]
+          and r.execution.error.startswith("UnverifiedApproval"),
+          f"error={r.execution.error}", transcript=make_transcript(r, executed))
+
     # 3. wrong-key signature blocked
     agent, _, executed, tool = make_fake_agent(
         signed_policy(attacker_private), approver_public_key=public)
     r = await agent.run(lambda e: wf(e, tool))
     check("L9 wrong-key signature blocked",
+          executed == [] and r.execution.error.startswith("UnverifiedApproval"),
+          f"error={r.execution.error}", transcript=make_transcript(r, executed))
+
+    # 3b. corrupted signature from the right key: valid base64, garbage bytes
+    def corrupted_policy(gate, p):
+        import base64 as _b64
+        junk = _b64.b64encode(b"\x00" * 64).decode()
+        gate.approve(p.request.id, responder="alice@corp",
+                     expected_digest=p.request.action_digest,
+                     idempotency_key=f"corrupt-{p.request.id}",
+                     reason=f"sig:{junk}")
+    agent, _, executed, tool = make_fake_agent(
+        corrupted_policy, approver_public_key=public,
+        expected_responder="alice@corp")
+    r = await agent.run(lambda e: wf(e, tool))
+    check("L9 corrupted signature (right responder) blocked",
           executed == [] and r.execution.error.startswith("UnverifiedApproval"),
           f"error={r.execution.error}", transcript=make_transcript(r, executed))
 
