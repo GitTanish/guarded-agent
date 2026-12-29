@@ -11,3 +11,4 @@ evals/report_screening.json
 evals/report_mutation.json
 evals/report_e2e.json
 *.egg-info/
+guarded-agent-research-workbench.zip
