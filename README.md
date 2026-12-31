@@ -1,7 +1,18 @@
 # Guarded Agent
 
-Composite of two sibling projects — `../TripWire` and
-`../Async Human Approval Gate` — with **neither library modified**.
+Composite of three sibling projects — `../TripWire`,
+`../Async Human Approval Gate`, and the inter-agent sanitization proxy
+for inbound screening — composed without modifying their core
+semantics. (Sole sibling change: dedupe-contract documentation in the
+gate stores; see *Dedupe contract* below.)
+
+**Status:** PyPI `guarded-agent 0.3.0` live; 0.3.1 (role-split sidecar
+auth, Python client SDK, atomic leased outbox claims, quorum budget
+invariant) committed and eval-green — `pip install guarded-agent`
+gives you 0.3.0 today. Eval dashboard:
+<https://tanishsaroj.me/guarded-agent/>. Test counts:
+**38 unit · 41 deterministic regression (0 violations) · 17/17 rigorous
+E2E · adversarial phases in `docs/evals.md`.**
 
 TripWire bounds the workflow (iterations, tool calls, timeout, repeat
 detection). The Approval Gate authorizes each gated tool call: the exact
@@ -27,7 +38,14 @@ Rules enforced by the composition:
 - Identical repeated proposals trip TripWire's loop detection *before*
   the gate is consulted again.
 - `approval_ttl` must be shorter than the TripWire timeout, so a human
-  decision is always decidable inside the execution budget.
+  decision is always decidable inside the execution budget. Quorum
+  extends this: `n * approval_ttl < timeout_seconds` is enforced at
+  `run()` (the n-th approver must still be decidable mid-flight).
+- **Dedupe contract:** `dedupe_key` *is* the idempotency identity in
+  the gate stores — a pending request deduplicates a second proposal
+  with the same `(workflow_id, dedupe_key)` regardless of payload
+  bytes. Callers wanting payload-distinct dedupe must derive keys
+  from payloads (e.g. include the action digest).
 - Cancelling `run()` cancels the pending approval request instead of
   leaving it dangling.
 - Tools receive the thawed verified payload, never the caller-owned dict.
@@ -174,7 +192,7 @@ git clone https://github.com/GitTanish/guarded-agent
 
 ## Run
 
-With `uv` (resolves both siblings editable via `[tool.uv.sources]`):
+With `uv` (resolves all three siblings editable via `[tool.uv.sources]`):
 
 ```bash
 uv sync
@@ -182,7 +200,7 @@ uv run python -m examples.demo
 uv run pytest
 ```
 
-Without installing (both siblings expose `src/` layouts):
+Without installing (all three siblings expose `src/` layouts):
 
 ```powershell
 $env:PYTHONPATH = "src;../TripWire/src;../Async Human Approval Gate/src;../Inter-Agent Sanitization Proxy/src"
@@ -255,7 +273,9 @@ approved snapshot. Layers:
   caller dict; tool-budget and loop trips; concurrent gated calls;
   `dedupe_key` semantics — it only matches *pending* requests, so
   concurrent duplicates share one approval, while reuse after a terminal
-  decision creates a fresh request needing a fresh approval.
+  decision creates a fresh request needing a fresh approval. The key
+  itself is the idempotency identity (payload-independent; see
+  *Dedupe contract* above).
 - **L2 randomized oracle**: 60 seeded random action/decision/limit
   sequences checked against a model of TripWire's check ordering
   (budget → repeat → propose) — executed payloads and approval outcomes
@@ -300,10 +320,11 @@ approved snapshot. Layers:
   after two screenings.
 
 - **L9 signed identity**: valid Ed25519 approval from the expected
-  responder executes; unsigned self-approval, wrong key, replayed
-  signature, and responder mismatch are all blocked *after* the gate
-  records APPROVED (the signature gate is the composite's, not the
-  gate's). Unconfigured agents keep legacy unsigned behavior.
+  responder executes; unsigned self-approval, same-responder unsigned,
+  wrong key, corrupted signature, replayed signature, and responder
+  mismatch are all blocked *after* the gate records APPROVED (the
+  signature gate is the composite's, not the gate's). Unconfigured
+  agents keep legacy unsigned behavior.
 - **L10 execution outbox**: completed executions replay on retry
   without re-running; cooperating tools (deduping downstream on
   `current_execution_key()`) survive crash-after-side-effect; a
